@@ -7,6 +7,7 @@ import toastRouter from './routes/toast';
 import cogsRouter from './routes/cogs';
 import odooRouter from './routes/odoo';
 import odooSyncRouter from './routes/odoo-sync';
+import inventoryRouter from './routes/inventory';
 
 // Load environment variables from current directory
 dotenv.config();
@@ -74,6 +75,7 @@ app.use('/api/toast', toastRouter);
 app.use('/api/cogs', cogsRouter);
 app.use('/api', odooRouter);
 app.use('/api/odoo-sync', odooSyncRouter);
+app.use('/api/inventory', inventoryRouter);
 
 // Error handling middleware
 const errorHandler: ErrorRequestHandler = (error, req, res, next) => {

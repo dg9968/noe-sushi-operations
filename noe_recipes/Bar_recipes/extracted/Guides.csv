@@ -1,0 +1,27 @@
+﻿,,,,,,Table 1,,,,Array 1,,Table 3,,,,,,Table 4,,,Table 5,,,
+,,,,,,Menu categories,Tab color,,,Item category,,AS units,IS units,One As,Equals to IS units,Conversion Factor,,Abbreviation,Meaning,,Category,Total,Cost,Missing
+,,,,,,Cold Entrees,,,,Proteins,,LB,gr,1,454,0.0022026431718061676,,LB,Pound (unit of weight),,Proteins,36,36,0
+,,,,,,Hot Entrees,,,,Vegetables,,Oz(v),ml,1,29.754,0.0336089265308866,,CS,Case (bulk quantity),,Vegetables,28,28,0
+,,,,,,Salads,,,, Fruits,,Oz(w),gr,1,28.35,0.03527336860670194,,CT,Count (number of items),, Fruits,5,4,1
+,,,,,,Traditional Rolls,,,,Sauces,,Un,Un,1,1,1,,BG,Bag,,Sauces,11,11,0
+,,,,,,Special Rolls,,,,Asian items,,,,,,,,OZ,Ounce (unit of weight),,Asian items,19,19,0
+,,,,,,Sushi,,,,Groceries,,,,,,,,,,,Groceries,27,27,0
+,,,,,,Sashimis,,,,Home-made,,Unit,Desired,Conversion factor,,,,,,,Home-made,48,37,11
+,,,,,,Combinations,,,,Oils,,1oz(w),"0,0625LB",0.0625,,,,,,,Oils,5,5,0
+,,,,,,Sides,,,,,,1LB,16oz(w),16,,,,,,,Total,0,0,0
+,,,,,,Main plates,,,,,,,,,,,,,,,,,,
+,,,,,,Desserts,,,,,,,,,,,,,,,,,,
+,,,,,,,,,,,,,,,,,,,,,,,,
+,,,,,,,,,,,,,,,,,,,,,,,,
+,,,,,,,,,,,,,,,,,,,,,,,,
+,,,,,,,,,,,,,,,,,,,,,,,,
+,,,,,,,,,,,,,,,,,,,,,,,,
+,,,,,,,,,,,,,,,,,,,,,,,,
+,,,,,,,,,,,,,,,,,,,,,,,,
+,,,,,,,,,,,,,,,,,,,,,,,,
+,,,,,,,,,,,,,,,,,,,,,,,,
+,,,,,,,,,,,,,,,,,,,,,,,,
+,,,,,,,,,,,,,,,,,,,,,,,,
+,,,,,,,,,,,,,,,,,,,,,,,,
+,,,,,,,,,,,,,,,,,,,,,,,,
+,,,,,,,,,,,,,,,,,,,,,,,,

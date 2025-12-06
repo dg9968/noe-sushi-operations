@@ -1,0 +1,1028 @@
+import express, { Request, Response } from 'express';
+import multer from 'multer';
+import * as XLSX from 'xlsx';
+import Airtable from 'airtable';
+import { Document, Packer, Paragraph, Table, TableCell, TableRow, WidthType, AlignmentType, BorderStyle, TextRun, HeadingLevel } from 'docx';
+import { spawn } from 'child_process';
+import * as fs from 'fs';
+import * as path from 'path';
+import archiver from 'archiver';
+import fetch from 'node-fetch';
+
+const router = express.Router();
+
+// Odoo configuration
+const ODOO_URL = process.env.ODOO_URL || 'https://noe-usa-llc.odoo.com';
+const ODOO_DB = process.env.ODOO_DATABASE || 'noe-usa-llc';
+const ODOO_USERNAME = process.env.ODOO_USERNAME || '';
+const ODOO_PASSWORD = process.env.ODOO_PASSWORD || '';
+
+let odooSession: { uid: number } | null = null;
+
+// Authenticate with Odoo
+async function authenticateOdoo(): Promise<number | null> {
+  if (!ODOO_USERNAME || !ODOO_PASSWORD) {
+    console.error('Odoo credentials not configured in .env file');
+    return null;
+  }
+
+  try {
+    const response = await fetch(`${ODOO_URL}/jsonrpc`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        method: 'call',
+        params: {
+          service: 'common',
+          method: 'authenticate',
+          args: [ODOO_DB, ODOO_USERNAME, ODOO_PASSWORD, {}],
+        },
+        id: Date.now(),
+      }),
+    });
+
+    const data: any = await response.json();
+    if (data.result && typeof data.result === 'number') {
+      odooSession = { uid: data.result };
+      console.log('✅ Authenticated with Odoo, UID:', data.result);
+      return data.result;
+    }
+
+    console.error('❌ Odoo authentication failed:', data.error || 'Unknown error');
+    return null;
+  } catch (error) {
+    console.error('❌ Odoo authentication error:', error);
+    return null;
+  }
+}
+
+// Execute Odoo RPC call
+async function executeOdooRPC(model: string, method: string, args: any[], kwargs: any = {}): Promise<any> {
+  if (!odooSession) {
+    const uid = await authenticateOdoo();
+    if (!uid) throw new Error('Failed to authenticate with Odoo');
+  }
+
+  try {
+    const response = await fetch(`${ODOO_URL}/jsonrpc`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        method: 'call',
+        params: {
+          service: 'object',
+          method: 'execute_kw',
+          args: [ODOO_DB, odooSession!.uid, ODOO_PASSWORD, model, method, args, kwargs],
+        },
+        id: Date.now(),
+      }),
+    });
+
+    const data: any = await response.json();
+
+    if (data.error) {
+      if (data.error.data?.name === 'odoo.exceptions.AccessDenied') {
+        odooSession = null;
+        const uid = await authenticateOdoo();
+        if (uid) return executeOdooRPC(model, method, args, kwargs);
+      }
+      throw new Error(data.error.data?.message || 'Odoo RPC call failed');
+    }
+
+    return data.result;
+  } catch (error) {
+    console.error('Odoo RPC error:', error);
+    throw error;
+  }
+}
+
+// Configure multer for file uploads
+const storage = multer.memoryStorage();
+const upload = multer({
+  storage,
+  limits: {
+    fileSize: 10 * 1024 * 1024, // 10MB limit
+  },
+  fileFilter: (req, file, cb) => {
+    // Accept Excel files only
+    if (
+      file.mimetype === 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' ||
+      file.mimetype === 'application/vnd.ms-excel' ||
+      file.originalname.endsWith('.xlsx') ||
+      file.originalname.endsWith('.xlsm') ||
+      file.originalname.endsWith('.xls')
+    ) {
+      cb(null, true);
+    } else {
+      cb(new Error('Only Excel files are allowed (.xlsx, .xlsm, .xls)'));
+    }
+  },
+});
+
+// Helper function to get master ingredients from Airtable
+async function getMasterIngredients(base: Airtable.Base) {
+  const ingredientLookup: Record<string, { id: string; name: string; unit: string }> = {};
+
+  try {
+    const records = await base('Ingredients').select().all();
+
+    records.forEach((record) => {
+      const name = record.fields['Ingredient Name'] as string;
+      const unit = record.fields['Unit'] as string;
+
+      if (name) {
+        ingredientLookup[name.toLowerCase().trim()] = {
+          id: record.id,
+          name: name.trim(),
+          unit: unit || '',
+        };
+      }
+    });
+
+    return ingredientLookup;
+  } catch (error) {
+    console.error('Error fetching master ingredients:', error);
+    throw error;
+  }
+}
+
+// Helper function to process Excel file
+function processExcelFile(buffer: Buffer) {
+  const workbook = XLSX.read(buffer, { type: 'buffer' });
+  const preferredSheetName = 'Inventory_Sheet';
+
+  let sheetName = preferredSheetName;
+
+  if (!workbook.SheetNames.includes(preferredSheetName)) {
+    console.log(`⚠️  Sheet "${preferredSheetName}" not found. Available sheets: ${workbook.SheetNames.join(', ')}`);
+
+    if (workbook.SheetNames.length === 0) {
+      throw new Error('No sheets found in Excel file');
+    }
+
+    sheetName = workbook.SheetNames[0];
+    console.log(`📄 Using first sheet: "${sheetName}"`);
+  }
+
+  const worksheet = workbook.Sheets[sheetName];
+  const data = XLSX.utils.sheet_to_json(worksheet, { header: 1, defval: '' }) as any[][];
+
+  // Find the header row by looking for "Ingredient" column
+  let headerRowIndex = -1;
+  let headers: any[] = [];
+
+  for (let i = 0; i < Math.min(10, data.length); i++) {
+    const row = data[i] || [];
+    const hasIngredient = row.some((cell: any) =>
+      cell && cell.toString().toLowerCase().includes('ingredient')
+    );
+
+    if (hasIngredient) {
+      headerRowIndex = i;
+      headers = row;
+      break;
+    }
+  }
+
+  if (headerRowIndex === -1) {
+    console.log('❌ Could not find header row with "Ingredient" column');
+    console.log('First 5 rows:', data.slice(0, 5));
+    throw new Error('Invalid Excel format: Could not find header row with "Ingredient" column');
+  }
+
+  const dataRows = data.slice(headerRowIndex + 1);
+  console.log(`📋 Found headers at row ${headerRowIndex + 1}: ${JSON.stringify(headers)}`);
+
+  // Detect columns
+  const ingredientCol = headers.findIndex((h: string) =>
+    h && h.toString().toLowerCase().includes('ingredient')
+  );
+  const categoryCol = headers.findIndex((h: string) =>
+    h && h.toString().toLowerCase().includes('category')
+  );
+  const unitCol = headers.findIndex((h: string) =>
+    h && h.toString().toLowerCase().includes('unit') && !h.toString().toLowerCase().includes('system')
+  );
+
+  // Support both "Bodega"/"Storage" naming
+  let storageCol = headers.findIndex((h: string) =>
+    h && h.toString().toLowerCase().includes('bodega')
+  );
+  if (storageCol === -1) {
+    storageCol = headers.findIndex((h: string) =>
+      h && h.toString().toLowerCase().includes('storage')
+    );
+  }
+
+  const lineCol = headers.findIndex((h: string) =>
+    h && h.toString().toLowerCase().includes('line')
+  );
+  const notesCol = headers.findIndex((h: string) =>
+    h && h.toString().toLowerCase().includes('notes')
+  );
+  const countDateCol = headers.findIndex((h: string) =>
+    h && h.toString().toLowerCase().includes('count date')
+  );
+
+  const hasStorageLine = storageCol >= 0 && lineCol >= 0;
+
+  console.log(`📊 Excel structure detected:`);
+  console.log(`   - Ingredient column: ${ingredientCol}`);
+  console.log(`   - Category column: ${categoryCol}`);
+  console.log(`   - Storage column: ${storageCol}`);
+  console.log(`   - Line column: ${lineCol}`);
+  console.log(`   - Has Storage/Line columns: ${hasStorageLine ? 'YES' : 'NO'}`);
+
+  const items: any[] = [];
+
+  dataRows.forEach((row, idx) => {
+    const ingredientName = row[ingredientCol]?.toString().trim();
+
+    // Skip empty rows or category separator rows (those starting with "===")
+    if (!ingredientName || ingredientName.startsWith('===')) return;
+
+    // Parse count date from Excel (can be a date serial number)
+    let countDate = '';
+    if (countDateCol >= 0 && row[countDateCol]) {
+      const dateValue = row[countDateCol];
+      if (typeof dateValue === 'number') {
+        // Convert Excel date serial number to YYYY-MM-DD format for Airtable
+        const excelDate = XLSX.SSF.parse_date_code(dateValue);
+        const month = excelDate.m.toString().padStart(2, '0');
+        const day = excelDate.d.toString().padStart(2, '0');
+        countDate = `${excelDate.y}-${month}-${day}`;
+      } else {
+        countDate = dateValue.toString().trim();
+      }
+    }
+
+    const item: any = {
+      ingredient: ingredientName,
+      category: categoryCol >= 0 ? row[categoryCol]?.toString().trim() || 'Uncategorized' : 'Uncategorized',
+      unit: unitCol >= 0 ? row[unitCol]?.toString().trim() || 'EA' : 'EA',
+      storage: 0,
+      line: 0,
+      notes: notesCol >= 0 ? row[notesCol]?.toString().trim() || '' : '',
+      countDate,
+    };
+
+    // Get Storage and Line quantities if columns exist
+    if (hasStorageLine) {
+      item.storage = parseFloat(row[storageCol]) || 0;
+      item.line = parseFloat(row[lineCol]) || 0;
+    }
+
+    items.push(item);
+  });
+
+  return { items, hasStorageLine };
+}
+
+// POST /api/inventory/upload - Upload and process Excel file
+router.post('/upload', upload.single('file'), async (req: Request, res: Response) => {
+  try {
+    if (!req.file) {
+      return res.status(400).json({
+        success: false,
+        error: 'No file uploaded',
+      });
+    }
+
+    console.log(`📤 Processing uploaded file: ${req.file.originalname}`);
+
+    // Get count date from request (optional)
+    const countDate = req.body.countDate || new Date().toLocaleDateString('en-US');
+
+    // Initialize Airtable
+    const apiKey = process.env.AIRTABLE_API_KEY;
+    const baseId = process.env.AIRTABLE_BASE_ID;
+
+    if (!apiKey || !baseId) {
+      return res.status(500).json({
+        success: false,
+        error: 'Airtable credentials not configured',
+      });
+    }
+
+    Airtable.configure({ apiKey });
+    const base = Airtable.base(baseId);
+
+    // Get master ingredients
+    console.log('🔍 Fetching master ingredients from Airtable...');
+    const ingredientLookup = await getMasterIngredients(base);
+    console.log(`✅ Found ${Object.keys(ingredientLookup).length} master ingredients`);
+
+    // Process Excel file
+    console.log('📊 Processing Excel file...');
+    const { items, hasStorageLine } = processExcelFile(req.file.buffer);
+    console.log(`✅ Loaded ${items.length} items from Excel`);
+    console.log(`   Storage/Production tracking: ${hasStorageLine ? 'YES' : 'NO'}`);
+
+    // Match ingredients and create records
+    const records: any[] = [];
+    const skipped: string[] = [];
+
+    items.forEach((item) => {
+      const ingredientKey = item.ingredient.toLowerCase().trim();
+
+      if (!ingredientLookup[ingredientKey]) {
+        skipped.push(item.ingredient);
+        return;
+      }
+
+      const masterIngredient = ingredientLookup[ingredientKey];
+      const hasCount = item.storage > 0 || item.line > 0;
+
+      const record: any = {
+        Ingredient: [masterIngredient.id],
+        'Count Date': item.countDate || countDate,
+        Status: hasCount ? 'Counted' : 'Pending Count',
+        'Storage Qty': item.storage,
+        'Production Line Qty': item.line,
+      };
+
+      if (item.notes) {
+        record.Notes = item.notes;
+      }
+
+      records.push(record);
+    });
+
+    console.log(`✅ Matched ${records.length} ingredients`);
+    if (skipped.length > 0) {
+      console.log(`⚠️  Skipped ${skipped.length} ingredients not found in Ingredients table`);
+    }
+
+    // Upload to Airtable in batches
+    console.log('📤 Uploading to Airtable...');
+    const table = base('Physical Inventory');
+    let uploaded = 0;
+
+    const batchSize = 10;
+    for (let i = 0; i < records.length; i += batchSize) {
+      const batch = records.slice(i, i + batchSize).map(fields => ({ fields }));
+      await table.create(batch);
+      uploaded += batch.length;
+      console.log(`   Uploaded batch ${Math.floor(i / batchSize) + 1}/${Math.ceil(records.length / batchSize)}`);
+    }
+
+    console.log(`✅ Upload complete! Created ${uploaded} inventory records`);
+
+    // Save skipped ingredients to a file if any
+    if (skipped.length > 0) {
+      const fs = require('fs');
+      const path = require('path');
+      const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
+      const filename = `skipped-ingredients-${timestamp}.txt`;
+      const filepath = path.join(process.cwd(), filename);
+
+      const fileContent = [
+        `Skipped Ingredients - ${new Date().toLocaleString()}`,
+        `Total: ${skipped.length} ingredients not found in master Ingredients table`,
+        '',
+        ...skipped.map((name, idx) => `${idx + 1}. ${name}`)
+      ].join('\n');
+
+      fs.writeFileSync(filepath, fileContent);
+      console.log(`📝 Saved skipped ingredients to: ${filename}`);
+    }
+
+    return res.json({
+      success: true,
+      data: {
+        uploaded,
+        skipped: skipped.length,
+        skippedItems: skipped.slice(0, 10), // Return first 10 skipped items
+        totalItems: items.length,
+        countDate,
+        hasStorageLine,
+      },
+      message: `Successfully uploaded ${uploaded} inventory records`,
+    });
+  } catch (error: any) {
+    console.error('❌ Error processing inventory upload:', error);
+    return res.status(500).json({
+      success: false,
+      error: 'Failed to process inventory upload',
+      message: error.message,
+    });
+  }
+});
+
+// GET /api/inventory/forms - Generate physical inventory Word documents by area
+router.get('/forms', async (req: Request, res: Response) => {
+  try {
+    console.log('📋 Generating physical inventory forms...');
+
+    // Initialize Airtable
+    const apiKey = process.env.AIRTABLE_API_KEY;
+    const baseId = process.env.AIRTABLE_BASE_ID;
+
+    if (!apiKey || !baseId) {
+      return res.status(500).json({
+        success: false,
+        error: 'Airtable credentials not configured',
+      });
+    }
+
+    Airtable.configure({ apiKey });
+    const base = Airtable.base(baseId);
+
+    // Fetch all ingredients
+    console.log('🔍 Fetching ingredients from Airtable...');
+    const records = await base('Ingredients').select().all();
+
+    // Group ingredients by Restaurant Physical Area
+    const ingredientsByArea: Record<string, any[]> = {};
+
+    records.forEach((record) => {
+      const name = record.fields['Ingredient Name'] as string;
+      const area = record.fields['Restaurant Physical Area'] as string;
+      const unit = record.fields['Unit'] as string;
+      const category = record.fields['Category'] as string[] | string;
+
+      if (!name) return;
+
+      const areaKey = area || 'Unassigned';
+
+      if (!ingredientsByArea[areaKey]) {
+        ingredientsByArea[areaKey] = [];
+      }
+
+      ingredientsByArea[areaKey].push({
+        name: name.trim(),
+        unit: unit || 'EA',
+        category: Array.isArray(category) ? category[0] : category || 'Uncategorized',
+      });
+    });
+
+    console.log(`✅ Found ingredients in ${Object.keys(ingredientsByArea).length} areas`);
+
+    // Generate a Word document for each area
+    const documents: { area: string; buffer: Buffer }[] = [];
+
+    for (const [area, ingredients] of Object.entries(ingredientsByArea)) {
+      console.log(`📝 Creating document for ${area} (${ingredients.length} ingredients)`);
+
+      // Sort ingredients by name
+      ingredients.sort((a, b) => a.name.localeCompare(b.name));
+
+      // Create document
+      const doc = new Document({
+        sections: [
+          {
+            properties: {},
+            children: [
+              // Title
+              new Paragraph({
+                text: `Physical Inventory Count Sheet`,
+                heading: HeadingLevel.HEADING_1,
+                alignment: AlignmentType.CENTER,
+                spacing: { after: 200 },
+              }),
+              new Paragraph({
+                text: `Location: ${area}`,
+                heading: HeadingLevel.HEADING_2,
+                alignment: AlignmentType.CENTER,
+                spacing: { after: 100 },
+              }),
+              new Paragraph({
+                children: [
+                  new TextRun({ text: 'Date: _____________________     ', bold: false }),
+                  new TextRun({ text: 'Counted by: _____________________', bold: false }),
+                ],
+                spacing: { after: 300 },
+              }),
+
+              // Create table
+              new Table({
+                width: { size: 100, type: WidthType.PERCENTAGE },
+                rows: [
+                  // Header row
+                  new TableRow({
+                    children: [
+                      new TableCell({
+                        children: [new Paragraph({ text: '#', alignment: AlignmentType.CENTER })],
+                        width: { size: 8, type: WidthType.PERCENTAGE },
+                        shading: { fill: 'D3D3D3' },
+                      }),
+                      new TableCell({
+                        children: [new Paragraph({ text: 'Ingredient Name', alignment: AlignmentType.CENTER })],
+                        width: { size: 40, type: WidthType.PERCENTAGE },
+                        shading: { fill: 'D3D3D3' },
+                      }),
+                      new TableCell({
+                        children: [new Paragraph({ text: 'Category', alignment: AlignmentType.CENTER })],
+                        width: { size: 20, type: WidthType.PERCENTAGE },
+                        shading: { fill: 'D3D3D3' },
+                      }),
+                      new TableCell({
+                        children: [new Paragraph({ text: 'Unit', alignment: AlignmentType.CENTER })],
+                        width: { size: 12, type: WidthType.PERCENTAGE },
+                        shading: { fill: 'D3D3D3' },
+                      }),
+                      new TableCell({
+                        children: [new Paragraph({ text: 'Count', alignment: AlignmentType.CENTER })],
+                        width: { size: 20, type: WidthType.PERCENTAGE },
+                        shading: { fill: 'D3D3D3' },
+                      }),
+                    ],
+                  }),
+                  // Data rows
+                  ...ingredients.map((ingredient, index) =>
+                    new TableRow({
+                      children: [
+                        new TableCell({
+                          children: [new Paragraph({ text: (index + 1).toString(), alignment: AlignmentType.CENTER })],
+                        }),
+                        new TableCell({
+                          children: [new Paragraph({ text: ingredient.name })],
+                        }),
+                        new TableCell({
+                          children: [new Paragraph({ text: ingredient.category })],
+                        }),
+                        new TableCell({
+                          children: [new Paragraph({ text: ingredient.unit, alignment: AlignmentType.CENTER })],
+                        }),
+                        new TableCell({
+                          children: [new Paragraph({ text: '' })],
+                        }),
+                      ],
+                    })
+                  ),
+                ],
+              }),
+
+              // Footer
+              new Paragraph({
+                text: '',
+                spacing: { before: 300 },
+              }),
+              new Paragraph({
+                text: `Total Items: ${ingredients.length}`,
+                alignment: AlignmentType.RIGHT,
+              }),
+            ],
+          },
+        ],
+      });
+
+      // Generate buffer
+      const buffer = await Packer.toBuffer(doc);
+      documents.push({ area, buffer });
+    }
+
+    console.log(`✅ Generated ${documents.length} Word documents`);
+
+    // For now, return the first document or create a ZIP if multiple requested
+    // If specific area requested via query param, return that one
+    const requestedArea = req.query.area as string;
+
+    if (requestedArea) {
+      const found = documents.find(d => d.area === requestedArea);
+      if (!found) {
+        return res.status(404).json({
+          success: false,
+          error: `Area "${requestedArea}" not found`,
+          availableAreas: documents.map(d => d.area),
+        });
+      }
+
+      res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
+      res.setHeader('Content-Disposition', `attachment; filename="Physical_Inventory_${requestedArea.replace(/\s+/g, '_')}.docx"`);
+      return res.send(found.buffer);
+    }
+
+    // Return list of available areas
+    return res.json({
+      success: true,
+      message: 'Physical inventory forms ready',
+      areas: documents.map(d => ({
+        area: d.area,
+        itemCount: ingredientsByArea[d.area].length,
+        downloadUrl: `/api/inventory/forms?area=${encodeURIComponent(d.area)}`,
+      })),
+    });
+
+  } catch (error: any) {
+    console.error('❌ Error generating physical inventory forms:', error);
+    return res.status(500).json({
+      success: false,
+      error: 'Failed to generate physical inventory forms',
+      message: error.message,
+    });
+  }
+});
+
+// POST /api/inventory/generate-excel-template - Generate Excel template using Python script
+router.post('/generate-excel-template', async (req: Request, res: Response) => {
+  try {
+    console.log('🐍 Triggering Python script to generate Excel template...');
+
+    const projectRoot = path.resolve(__dirname, '../../..');
+    const scriptPath = path.join(projectRoot, 'generate_inventory_excel_template.py');
+    const outputFile = path.join(projectRoot, 'INVENTORY_TEMPLATE.xlsx');
+
+    // Check if script exists
+    if (!fs.existsSync(scriptPath)) {
+      return res.status(500).json({
+        success: false,
+        error: 'Script not found',
+        message: `generate_inventory_excel_template.py not found at ${scriptPath}`,
+      });
+    }
+
+    // Delete old template if exists
+    if (fs.existsSync(outputFile)) {
+      fs.unlinkSync(outputFile);
+    }
+
+    // Run Python script
+    const pythonProcess = spawn('python', [scriptPath], {
+      cwd: projectRoot,
+      env: process.env,
+    });
+
+    let output = '';
+    let errorOutput = '';
+
+    pythonProcess.stdout.on('data', (data) => {
+      const text = data.toString();
+      output += text;
+      console.log(text);
+    });
+
+    pythonProcess.stderr.on('data', (data) => {
+      const text = data.toString();
+      errorOutput += text;
+      console.error(text);
+    });
+
+    pythonProcess.on('close', (code) => {
+      if (code !== 0) {
+        console.error(`❌ Python script exited with code ${code}`);
+        return res.status(500).json({
+          success: false,
+          error: 'Script execution failed',
+          message: errorOutput || 'Unknown error occurred',
+          output,
+        });
+      }
+
+      // Check if output file exists
+      if (!fs.existsSync(outputFile)) {
+        return res.status(500).json({
+          success: false,
+          error: 'Output file not found',
+          message: 'INVENTORY_TEMPLATE.xlsx was not created',
+        });
+      }
+
+      console.log(`✅ Successfully generated Excel template`);
+
+      // Send the file directly
+      res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+      res.setHeader('Content-Disposition', 'attachment; filename="INVENTORY_TEMPLATE.xlsx"');
+
+      const fileStream = fs.createReadStream(outputFile);
+      fileStream.pipe(res);
+    });
+
+  } catch (error: any) {
+    console.error('❌ Error generating Excel template:', error);
+    return res.status(500).json({
+      success: false,
+      error: 'Failed to generate Excel template',
+      message: error.message,
+    });
+  }
+});
+
+// POST /api/inventory/generate-forms - Generate inventory forms using Python script
+router.post('/generate-forms', async (req: Request, res: Response) => {
+  try {
+    console.log('🐍 Triggering Python script to generate inventory forms...');
+
+    const projectRoot = path.resolve(__dirname, '../../..');
+    const scriptPath = path.join(projectRoot, 'generate_inventory_forms.py');
+    const outputDir = path.join(projectRoot, 'inventory_forms');
+
+    // Check if script exists
+    if (!fs.existsSync(scriptPath)) {
+      return res.status(500).json({
+        success: false,
+        error: 'Script not found',
+        message: `generate_inventory_forms.py not found at ${scriptPath}`,
+      });
+    }
+
+    // Run Python script
+    const pythonProcess = spawn('python', [scriptPath], {
+      cwd: projectRoot,
+      env: process.env,
+    });
+
+    let output = '';
+    let errorOutput = '';
+
+    pythonProcess.stdout.on('data', (data) => {
+      const text = data.toString();
+      output += text;
+      console.log(text);
+    });
+
+    pythonProcess.stderr.on('data', (data) => {
+      const text = data.toString();
+      errorOutput += text;
+      console.error(text);
+    });
+
+    pythonProcess.on('close', (code) => {
+      if (code !== 0) {
+        console.error(`❌ Python script exited with code ${code}`);
+        return res.status(500).json({
+          success: false,
+          error: 'Script execution failed',
+          message: errorOutput || 'Unknown error occurred',
+          output,
+        });
+      }
+
+      // Check if output directory exists and has files
+      if (!fs.existsSync(outputDir)) {
+        return res.status(500).json({
+          success: false,
+          error: 'Output directory not found',
+          message: 'inventory_forms folder was not created',
+        });
+      }
+
+      const files = fs.readdirSync(outputDir).filter(f => f.endsWith('.docx'));
+
+      if (files.length === 0) {
+        return res.status(500).json({
+          success: false,
+          error: 'No files generated',
+          message: 'No Word documents were created',
+        });
+      }
+
+      console.log(`✅ Successfully generated ${files.length} inventory forms`);
+
+      return res.json({
+        success: true,
+        message: `Generated ${files.length} inventory forms`,
+        data: {
+          files: files.map(f => ({
+            filename: f,
+            area: f.replace('_Inventory.docx', '').replace(/_/g, ' '),
+            downloadUrl: `/api/inventory/download-form/${encodeURIComponent(f)}`,
+          })),
+          count: files.length,
+        },
+      });
+    });
+
+  } catch (error: any) {
+    console.error('❌ Error generating inventory forms:', error);
+    return res.status(500).json({
+      success: false,
+      error: 'Failed to generate inventory forms',
+      message: error.message,
+    });
+  }
+});
+
+// GET /api/inventory/download-form/:filename - Download a specific generated form
+router.get('/download-form/:filename', (req: Request, res: Response) => {
+  try {
+    const { filename } = req.params;
+    const projectRoot = path.resolve(__dirname, '../../..');
+    const filePath = path.join(projectRoot, 'inventory_forms', filename);
+
+    // Security: prevent directory traversal
+    if (!filePath.startsWith(path.join(projectRoot, 'inventory_forms'))) {
+      return res.status(403).json({
+        success: false,
+        error: 'Invalid file path',
+      });
+    }
+
+    if (!fs.existsSync(filePath)) {
+      return res.status(404).json({
+        success: false,
+        error: 'File not found',
+      });
+    }
+
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+
+    const fileStream = fs.createReadStream(filePath);
+    fileStream.pipe(res);
+
+  } catch (error: any) {
+    console.error('❌ Error downloading form:', error);
+    return res.status(500).json({
+      success: false,
+      error: 'Failed to download form',
+      message: error.message,
+    });
+  }
+});
+
+// GET /api/inventory/download-all-forms - Download all forms as ZIP
+router.get('/download-all-forms', (req: Request, res: Response) => {
+  try {
+    const projectRoot = path.resolve(__dirname, '../../..');
+    const outputDir = path.join(projectRoot, 'inventory_forms');
+
+    if (!fs.existsSync(outputDir)) {
+      return res.status(404).json({
+        success: false,
+        error: 'No forms available',
+        message: 'Generate forms first',
+      });
+    }
+
+    const files = fs.readdirSync(outputDir).filter(f => f.endsWith('.docx'));
+
+    if (files.length === 0) {
+      return res.status(404).json({
+        success: false,
+        error: 'No forms available',
+        message: 'Generate forms first',
+      });
+    }
+
+    res.setHeader('Content-Type', 'application/zip');
+    res.setHeader('Content-Disposition', 'attachment; filename="inventory_forms.zip"');
+
+    const archive = archiver('zip', { zlib: { level: 9 } });
+    archive.pipe(res);
+
+    files.forEach(file => {
+      const filePath = path.join(outputDir, file);
+      archive.file(filePath, { name: file });
+    });
+
+    archive.finalize();
+
+  } catch (error: any) {
+    console.error('❌ Error downloading all forms:', error);
+    return res.status(500).json({
+      success: false,
+      error: 'Failed to download forms',
+      message: error.message,
+    });
+  }
+});
+
+// POST /api/inventory/sync-odoo-quantities - Sync Odoo quantities for a specific count date
+router.post('/sync-odoo-quantities', async (req: Request, res: Response) => {
+  try {
+    const { countDate } = req.body;
+
+    if (!countDate) {
+      return res.status(400).json({
+        success: false,
+        error: 'Count date is required',
+      });
+    }
+
+    console.log(`🔄 Syncing Odoo quantities for count date: ${countDate}`);
+
+    // Initialize Airtable
+    const apiKey = process.env.AIRTABLE_API_KEY;
+    const baseId = process.env.AIRTABLE_BASE_ID;
+
+    if (!apiKey || !baseId) {
+      return res.status(500).json({
+        success: false,
+        error: 'Airtable credentials not configured',
+      });
+    }
+
+    Airtable.configure({ apiKey });
+    const base = Airtable.base(baseId);
+
+    // Get all physical inventory records for this count date
+    console.log('📋 Fetching Physical Inventory records...');
+    const inventoryRecords = await base('Physical Inventory')
+      .select({
+        filterByFormula: `DATESTR({Count Date}) = '${countDate}'`,
+      })
+      .all();
+
+    console.log(`✅ Found ${inventoryRecords.length} inventory records for ${countDate}`);
+
+    if (inventoryRecords.length === 0) {
+      return res.json({
+        success: true,
+        message: `No inventory records found for ${countDate}`,
+        data: { updated: 0, failed: 0 },
+      });
+    }
+
+    // Get ingredient names to search in Odoo
+    const ingredientNames = inventoryRecords.map(record => {
+      const name = record.fields['Ingredient Name (from Ingredient)'];
+      return Array.isArray(name) ? name[0] : name;
+    }).filter(name => name);
+
+    console.log(`🔍 Searching Odoo for ${ingredientNames.length} ingredients...`);
+
+    // Fetch products from Odoo with stock quantities
+    const odooProducts = await executeOdooRPC(
+      'product.product',
+      'search_read',
+      [[]],  // Get all products
+      {
+        fields: ['name', 'qty_available'],  // qty_available is the on-hand quantity
+        limit: 5000,
+      }
+    );
+
+    console.log(`✅ Found ${odooProducts.length} products in Odoo`);
+
+    // Create a map of product name to quantity
+    const odooQtyMap: Record<string, number> = {};
+    odooProducts.forEach((product: any) => {
+      if (product.name && product.qty_available !== undefined) {
+        odooQtyMap[product.name.toLowerCase().trim()] = product.qty_available;
+      }
+    });
+
+    // Update Physical Inventory records with Odoo quantities
+    const updates: any[] = [];
+    const failed: string[] = [];
+    let matched = 0;
+
+    for (const record of inventoryRecords) {
+      const ingredientName = record.fields['Ingredient Name (from Ingredient)'];
+      const name = Array.isArray(ingredientName) ? ingredientName[0] : ingredientName;
+
+      if (!name) {
+        failed.push('Unknown ingredient');
+        continue;
+      }
+
+      const nameKey = name.toLowerCase().trim();
+      const odooQty = odooQtyMap[nameKey];
+
+      if (odooQty !== undefined) {
+        updates.push({
+          id: record.id,
+          fields: {
+            'System Qty': odooQty,
+          },
+        });
+        matched++;
+      } else {
+        failed.push(name);
+      }
+    }
+
+    console.log(`✅ Matched ${matched} ingredients with Odoo`);
+    if (failed.length > 0) {
+      console.log(`⚠️  ${failed.length} ingredients not found in Odoo`);
+    }
+
+    // Update in batches of 10 (Airtable limit)
+    let updated = 0;
+    const batchSize = 10;
+
+    for (let i = 0; i < updates.length; i += batchSize) {
+      const batch = updates.slice(i, i + batchSize);
+      await base('Physical Inventory').update(batch);
+      updated += batch.length;
+      console.log(`   Updated batch ${Math.floor(i / batchSize) + 1}/${Math.ceil(updates.length / batchSize)}`);
+    }
+
+    console.log(`✅ Sync complete! Updated ${updated} records`);
+
+    return res.json({
+      success: true,
+      message: `Synced Odoo quantities for ${countDate}`,
+      data: {
+        total: inventoryRecords.length,
+        updated,
+        matched,
+        notFound: failed.length,
+        notFoundItems: failed.slice(0, 10),  // Return first 10 not found
+      },
+    });
+
+  } catch (error: any) {
+    console.error('❌ Error syncing Odoo quantities:', error);
+    return res.status(500).json({
+      success: false,
+      error: 'Failed to sync Odoo quantities',
+      message: error.message,
+    });
+  }
+});
+
+export default router;

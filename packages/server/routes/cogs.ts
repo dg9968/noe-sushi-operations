@@ -3,6 +3,42 @@ import Airtable from 'airtable';
 
 const router = Router();
 
+// Helper to get all recipes for template
+async function getAllRecipes(base: ReturnType<typeof Airtable.base>): Promise<Array<{name: string, cost: number}>> {
+  try {
+    // Fetch all records without specifying fields - let Airtable return everything
+    const records = await base('Recipes')
+      .select({
+        view: 'Grid view',
+        sort: [{ field: 'Name', direction: 'asc' }]
+      })
+      .all();
+
+    console.log(`Fetched ${records.length} recipes from Airtable`);
+
+    return records.map(record => {
+      const fields = record.fields;
+      const name = fields.Name as string;
+
+      // Try different possible field names for cost
+      const cost = (fields['Total Cost with Q Factor'] as number)
+                || (fields['Total Cost'] as number)
+                || (fields['Cost Per Serving with Q Factor'] as number)
+                || (fields['Cost Per Serving'] as number)
+                || 0;
+
+      if (name) {
+        console.log(`Recipe: ${name}, Cost: ${cost}`);
+      }
+
+      return { name, cost };
+    }).filter(r => r.name);
+  } catch (error) {
+    console.error('Error fetching recipes:', error);
+    return [];
+  }
+}
+
 // Initialize Airtable base
 let baseInstance: ReturnType<typeof Airtable.base> | null = null;
 
@@ -237,6 +273,54 @@ router.delete('/sessions/:sessionName', async (req: Request, res: Response) => {
     res.status(500).json({
       success: false,
       error: 'Failed to delete COGS calculator session',
+      message: error instanceof Error ? error.message : 'Unknown error'
+    });
+  }
+});
+
+/**
+ * GET /api/cogs/template
+ * Generate and download CSV template with all recipes
+ */
+router.get('/template', async (req: Request, res: Response) => {
+  try {
+    const base = getBase();
+
+    console.log('📝 Generating COGS Calculator CSV template...');
+    const recipes = await getAllRecipes(base);
+
+    console.log(`✅ Found ${recipes.length} recipes for template`);
+
+    // Create CSV content
+    const csvRows: string[] = [];
+
+    // Header row
+    csvRows.push('Menu Item,Unit Cost,Qty');
+
+    // Add all recipes with empty quantities
+    recipes.forEach(recipe => {
+      // Escape commas and quotes in recipe names
+      const escapedName = recipe.name.includes(',') || recipe.name.includes('"')
+        ? `"${recipe.name.replace(/"/g, '""')}"`
+        : recipe.name;
+
+      csvRows.push(`${escapedName},${recipe.cost.toFixed(2)},0`);
+    });
+
+    const csvContent = csvRows.join('\n');
+
+    // Set headers for file download
+    res.setHeader('Content-Type', 'text/csv');
+    res.setHeader('Content-Disposition', 'attachment; filename="COGS_Calculator_Template.csv"');
+
+    res.send(csvContent);
+
+    console.log('✅ CSV template sent successfully');
+  } catch (error) {
+    console.error('❌ Error generating CSV template:', error);
+    res.status(500).json({
+      success: false,
+      error: 'Failed to generate CSV template',
       message: error instanceof Error ? error.message : 'Unknown error'
     });
   }
