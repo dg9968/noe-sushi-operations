@@ -1,4 +1,9 @@
 {
+  "files": [],
+  "references": [
+    { "path": "./tsconfig.app.json" },
+    { "path": "./tsconfig.node.json" }
+  ],
   "compilerOptions": {
     "target": "ES2022",
     "module": "ESNext",
@@ -13,7 +18,10 @@
     "allowSyntheticDefaultImports": true,
     "outDir": "./dist",
     "rootDir": ".",
-    "baseUrl": "."
+    "baseUrl": ".",
+    "paths": {
+      "@/*": ["./src/*"]
+    }
   },
   "include": ["packages/**/*"],
   "exclude": ["node_modules", "dist", "packages/client"]
