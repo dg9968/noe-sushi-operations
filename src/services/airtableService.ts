@@ -66,6 +66,47 @@ export interface COGSCalculatorEntry {
   notes?: string;
 }
 
+// Unit conversion constants
+const UNIT_CONVERSIONS = {
+  LB_TO_OZ: 16,
+  GAL_TO_FL_OZ: 128,
+  L_TO_FL_OZ: 33.814,
+  KG_TO_OZ: 35.274
+};
+
+// Unit conversion helper functions
+function convertToRecipeUnit(quantity: number, inventoryUnit: string, recipeUnit: string): number {
+  const invUnit = inventoryUnit.toUpperCase();
+  const recUnit = recipeUnit.toUpperCase();
+
+  // If units are the same, no conversion needed
+  if (invUnit === recUnit) return quantity;
+
+  // Pounds to ounces
+  if (invUnit === 'LB' && recUnit === 'OZ') {
+    return quantity * UNIT_CONVERSIONS.LB_TO_OZ;
+  }
+
+  // Gallons to fluid ounces
+  if (invUnit === 'GAL' && recUnit === 'FL OZ') {
+    return quantity * UNIT_CONVERSIONS.GAL_TO_FL_OZ;
+  }
+
+  // Liters to fluid ounces
+  if ((invUnit === 'L' || invUnit === 'LITER') && recUnit === 'FL OZ') {
+    return quantity * UNIT_CONVERSIONS.L_TO_FL_OZ;
+  }
+
+  // Kilograms to ounces
+  if (invUnit === 'KG' && recUnit === 'OZ') {
+    return quantity * UNIT_CONVERSIONS.KG_TO_OZ;
+  }
+
+  // If no conversion rule found, return original quantity
+  console.warn(`No conversion found from ${inventoryUnit} to ${recipeUnit}`);
+  return quantity;
+}
+
 class AirtableService {
   private base: Airtable.Base | null = null;
   private isInitialized = false;
@@ -1551,6 +1592,209 @@ class AirtableService {
         success: false,
         error: error.message || 'Failed to create ingredient'
       };
+    }
+  }
+
+  // ==================== Physical Inventory Methods ====================
+
+  /**
+   * Get all physical inventory records
+   */
+  async getPhysicalInventory(filters?: {
+    countDate?: string;
+    category?: string;
+    status?: string;
+  }): Promise<any[]> {
+    if (!this.checkInitialization()) return [];
+
+    try {
+      let filterFormula = '';
+
+      if (filters) {
+        const conditions = [];
+        if (filters.countDate) {
+          conditions.push(`DATESTR({Count Date}) = '${filters.countDate}'`);
+        }
+        if (filters.category) {
+          // Category comes from the linked Ingredient record (it's an array field)
+          conditions.push(`FIND('${filters.category}', ARRAYJOIN({Category (from Ingredient)}, ',')) > 0`);
+        }
+        if (filters.status) {
+          conditions.push(`{Status} = '${filters.status}'`);
+        }
+
+        if (conditions.length > 0) {
+          filterFormula = conditions.length === 1
+            ? conditions[0]
+            : `AND(${conditions.join(', ')})`;
+        }
+      }
+
+      const queryOptions: any = {
+        sort: [
+          { field: 'Category (from Ingredient)', direction: 'asc' },
+          { field: 'Ingredient Name (from Ingredient)', direction: 'asc' }
+        ]
+      };
+
+      if (filterFormula) {
+        queryOptions.filterByFormula = filterFormula;
+        console.log('🔍 Physical Inventory filter:', filterFormula);
+      }
+
+      const records = await this.base!('Physical Inventory').select(queryOptions).all();
+      console.log(`📊 Physical Inventory query returned ${records.length} records`);
+
+      return records.map((record: any) => {
+        const storageQty = record.fields['Storage Qty'] || 0;
+        const productionQty = record.fields['Production Line Qty'] || 0;
+        const totalCounted = storageQty + productionQty;
+
+        return {
+          id: record.id,
+          ingredientId: record.fields['Ingredient']?.[0] || record.id,
+          ingredientName: record.fields['Ingredient Name (from Ingredient)']?.[0] || record.fields['Ingredient Name'] || 'Unknown',
+          category: record.fields['Category (from Ingredient)']?.[0] || record.fields['Category'] || 'Unknown',
+          unit: record.fields['Unit (from Ingredient)']?.[0] || record.fields['Unit'] || 'EA',
+          countDate: record.fields['Count Date'],
+          storageQty,
+          productionLineQty: productionQty,
+          countedQty: totalCounted,
+          variance: record.fields['Variance'] || 0,
+          variancePercent: record.fields['Variance %'] || 0,
+          status: record.fields['Status'] || 'Pending Count',
+          notes: record.fields['Notes'],
+          inventoryValue: record.fields['Inventory Value'] || 0
+        };
+      });
+    } catch (error) {
+      console.error('Error fetching physical inventory:', error);
+      return [];
+    }
+  }
+
+  /**
+   * Update a physical inventory record
+   */
+  async updatePhysicalInventory(id: string, updates: {
+    storageQty?: number;
+    productionLineQty?: number;
+    status?: string;
+    notes?: string;
+  }): Promise<boolean> {
+    if (!this.checkInitialization()) return false;
+
+    try {
+      const updateFields: any = {};
+
+      if (updates.storageQty !== undefined) {
+        updateFields['Storage Qty'] = updates.storageQty;
+      }
+      if (updates.productionLineQty !== undefined) {
+        updateFields['Production Line Qty'] = updates.productionLineQty;
+      }
+      if (updates.status) {
+        updateFields['Status'] = updates.status;
+      }
+      if (updates.notes !== undefined) {
+        updateFields['Notes'] = updates.notes;
+      }
+
+      await this.base!('Physical Inventory').update(id, updateFields);
+      return true;
+    } catch (error) {
+      console.error('Error updating physical inventory:', error);
+      return false;
+    }
+  }
+
+  /**
+   * Get inventory summary statistics
+   */
+  async getInventorySummary(countDate?: string): Promise<{
+    totalItems: number;
+    itemsCounted: number;
+    itemsPending: number;
+    totalValue: number;
+    categories: { [key: string]: number };
+    significantVariances: number;
+  }> {
+    if (!this.checkInitialization()) {
+      return {
+        totalItems: 0,
+        itemsCounted: 0,
+        itemsPending: 0,
+        totalValue: 0,
+        categories: {},
+        significantVariances: 0
+      };
+    }
+
+    try {
+      const filters = countDate ? { countDate } : undefined;
+      const inventory = await this.getPhysicalInventory(filters);
+
+      const itemsCounted = inventory.filter(item => item.countedQty != null).length;
+      const itemsPending = inventory.filter(item => item.status === 'Pending Count').length;
+      const totalValue = inventory.reduce((sum, item) => sum + (item.inventoryValue || 0), 0);
+
+      const categories: { [key: string]: number } = {};
+      inventory.forEach(item => {
+        if (item.category) {
+          categories[item.category] = (categories[item.category] || 0) + 1;
+        }
+      });
+
+      const significantVariances = inventory.filter(
+        item => Math.abs(item.variancePercent) > 5
+      ).length;
+
+      return {
+        totalItems: inventory.length,
+        itemsCounted,
+        itemsPending,
+        totalValue,
+        categories,
+        significantVariances
+      };
+    } catch (error) {
+      console.error('Error getting inventory summary:', error);
+      return {
+        totalItems: 0,
+        itemsCounted: 0,
+        itemsPending: 0,
+        totalValue: 0,
+        categories: {},
+        significantVariances: 0
+      };
+    }
+  }
+
+  /**
+   * Get available count dates
+   */
+  async getInventoryCountDates(): Promise<string[]> {
+    if (!this.checkInitialization()) return [];
+
+    try {
+      const records = await this.base!('Physical Inventory')
+        .select({
+          fields: ['Count Date']
+        })
+        .all();
+
+      const dates = new Set<string>();
+      records.forEach((record: any) => {
+        const date = record.fields['Count Date'];
+        if (date) {
+          dates.add(date);
+        }
+      });
+
+      return Array.from(dates).sort().reverse();
+    } catch (error) {
+      console.error('Error getting inventory count dates:', error);
+      return [];
     }
   }
 }

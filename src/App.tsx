@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ChefHat, Sheet, Waypoints } from 'lucide-react';
+import { ChefHat, Sheet, Waypoints, Package } from 'lucide-react';
 import { Button } from './components/ui/button';
 import DocumentManager from './components/DocumentManager/DocumentManager';
 import OptimizedRecipeManager from './components/RecipeManager/OptimizedRecipeManager';
@@ -7,8 +7,9 @@ import OdooIntegration from './components/OdooIntegration/OdooIntegration';
 import CostManagement from './components/CostManagement/CostManagement';
 import COGSCalculationToast from './components/COGSCalculationToast/COGSCalculationToast';
 import ToastIntegration from './components/ToastIntegration/ToastIntegration';
+import { InventoryDashboard } from './components/Inventory/InventoryDashboard';
 
-type TabType = 'documents' | 'recipes' | 'cost-management' | 'cogs-toast' | 'odoo' | 'toast-integration';
+type TabType = 'documents' | 'recipes' | 'cost-management' | 'cogs-toast' | 'odoo' | 'toast-integration' | 'inventory';
 
 function App() {
   const [activeTab, setActiveTab] = useState<TabType>('recipes');
@@ -27,6 +28,8 @@ function App() {
         return <OdooIntegration />;
       case 'toast-integration':
         return <ToastIntegration />;
+      case 'inventory':
+        return <InventoryDashboard />;
       default:
         return <DocumentManager />;
     }
@@ -68,6 +71,15 @@ function App() {
             >
               <Sheet className="mr-2" size={25} />
               Cost Management
+            </Button>
+            <Button
+              variant={activeTab === 'inventory' ? "default" : "secondary"}
+              size="lg"
+              className={activeTab === 'inventory' ? "bg-rose-500 hover:bg-rose-600" : ""}
+              onClick={() => setActiveTab('inventory')}
+            >
+              <Package className="mr-2" size={25} />
+              Inventory
             </Button>
             <Button
               variant={activeTab === 'cogs-toast' ? "default" : "secondary"}

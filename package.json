@@ -7,7 +7,8 @@
   "type": "module",
   "scripts": {
     "start": "bun run packages/proxy-server/odoo-proxy-server.ts",
-    "dev": "vite",
+    "server": "bun run packages/server/index.ts",
+    "dev": "concurrently \"bun run server\" \"bun run start\" \"vite\"",
     "build": "tsc && vite build",
     "preview": "vite preview",
     "test": "vitest"

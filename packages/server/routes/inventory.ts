@@ -11,6 +11,19 @@ import fetch from 'node-fetch';
 
 const router = express.Router();
 
+// Helper to get Airtable base
+function getAirtableBase() {
+  const apiKey = process.env.AIRTABLE_API_KEY;
+  const baseId = process.env.AIRTABLE_BASE_ID;
+
+  if (!apiKey || !baseId) {
+    throw new Error('Airtable credentials not configured');
+  }
+
+  Airtable.configure({ apiKey });
+  return Airtable.base(baseId);
+}
+
 // Odoo configuration
 const ODOO_URL = process.env.ODOO_URL || 'https://noe-usa-llc.odoo.com';
 const ODOO_DB = process.env.ODOO_DATABASE || 'noe-usa-llc';
@@ -147,6 +160,218 @@ async function getMasterIngredients(base: Airtable.Base) {
     throw error;
   }
 }
+
+// GET /api/inventory/dates - Get all unique count dates
+router.get('/dates', async (req: Request, res: Response) => {
+  try {
+    const base = getAirtableBase();
+    const records = await base('Physical Inventory').select({ fields: ['Count Date'] }).all();
+
+    const dates = new Set<string>();
+    records.forEach(record => {
+      const countDate = record.fields['Count Date'];
+      if (countDate) {
+        dates.add(countDate.toString());
+      }
+    });
+
+    const sortedDates = Array.from(dates).sort().reverse(); // Most recent first
+
+    res.json({
+      success: true,
+      data: sortedDates
+    });
+  } catch (error: any) {
+    console.error('Error fetching inventory dates:', error);
+    res.status(500).json({
+      success: false,
+      error: error.message
+    });
+  }
+});
+
+// GET /api/inventory - Get physical inventory with filters
+router.get('/', async (req: Request, res: Response) => {
+  try {
+    const { countDate, category, status } = req.query;
+    const base = getAirtableBase();
+
+    let filterFormula = '';
+    const conditions = [];
+
+    if (countDate) {
+      conditions.push(`DATESTR({Count Date}) = '${countDate}'`);
+    }
+    if (category) {
+      conditions.push(`FIND('${category}', ARRAYJOIN({Category (from Ingredient)}, ',')) > 0`);
+    }
+    if (status) {
+      conditions.push(`{Status} = '${status}'`);
+    }
+
+    if (conditions.length > 0) {
+      filterFormula = conditions.length === 1 ? conditions[0] : `AND(${conditions.join(', ')})`;
+    }
+
+    const queryOptions: any = {
+      sort: [
+        { field: 'Category (from Ingredient)', direction: 'asc' },
+        { field: 'Ingredient Name (from Ingredient)', direction: 'asc' }
+      ]
+    };
+
+    if (filterFormula) {
+      queryOptions.filterByFormula = filterFormula;
+    }
+
+    const records = await base('Physical Inventory').select(queryOptions).all();
+
+    const items = records.map((record: any) => {
+      const storageQty = record.fields['Storage Qty'] || 0;
+      const lineQty = record.fields['Production Line Qty'] || 0;
+      const countedQty = storageQty + lineQty;
+      const systemQty = record.fields['System Qty'] || 0;
+      const variance = countedQty - systemQty;
+      const variancePercent = systemQty > 0 ? (variance / systemQty) * 100 : 0;
+
+      return {
+        id: record.id,
+        ingredientId: record.fields['Ingredient']?.[0] || '',
+        ingredientName: Array.isArray(record.fields['Ingredient Name (from Ingredient)'])
+          ? record.fields['Ingredient Name (from Ingredient)'][0]
+          : record.fields['Ingredient Name (from Ingredient)'] || '',
+        category: Array.isArray(record.fields['Category (from Ingredient)'])
+          ? record.fields['Category (from Ingredient)'][0]
+          : record.fields['Category (from Ingredient)'] || 'Uncategorized',
+        unit: Array.isArray(record.fields['Unit (from Ingredient)'])
+          ? record.fields['Unit (from Ingredient)'][0]
+          : record.fields['Unit (from Ingredient)'] || 'EA',
+        countDate: record.fields['Count Date'],
+        storageQty,
+        productionLineQty: lineQty,
+        countedQty,
+        systemQty,
+        variance,
+        variancePercent,
+        status: record.fields['Status'] || 'Pending Count',
+        notes: record.fields['Notes'] || '',
+        inventoryValue: record.fields['Inventory Value'] || 0
+      };
+    });
+
+    res.json({
+      success: true,
+      data: items
+    });
+  } catch (error: any) {
+    console.error('Error fetching inventory:', error);
+    res.status(500).json({
+      success: false,
+      error: error.message
+    });
+  }
+});
+
+// GET /api/inventory/summary - Get inventory summary
+router.get('/summary', async (req: Request, res: Response) => {
+  try {
+    const { countDate } = req.query;
+    const base = getAirtableBase();
+
+    let filterFormula = countDate ? `DATESTR({Count Date}) = '${countDate}'` : '';
+    const queryOptions: any = {};
+
+    if (filterFormula) {
+      queryOptions.filterByFormula = filterFormula;
+    }
+
+    const records = await base('Physical Inventory').select(queryOptions).all();
+
+    let totalItems = 0;
+    let itemsCounted = 0;
+    let itemsPending = 0;
+    let totalValue = 0;
+    let significantVariances = 0;
+    const categories: { [key: string]: number } = {};
+
+    records.forEach((record: any) => {
+      totalItems++;
+
+      const status = record.fields['Status'] || 'Pending Count';
+      if (status === 'Counted' || status === 'Approved') {
+        itemsCounted++;
+      } else {
+        itemsPending++;
+      }
+
+      const value = record.fields['Inventory Value'] || 0;
+      totalValue += value;
+
+      const storageQty = record.fields['Storage Qty'] || 0;
+      const lineQty = record.fields['Production Line Qty'] || 0;
+      const countedQty = storageQty + lineQty;
+      const systemQty = record.fields['System Qty'] || 0;
+      const variancePercent = systemQty > 0 ? Math.abs((countedQty - systemQty) / systemQty * 100) : 0;
+
+      if (variancePercent > 5) {
+        significantVariances++;
+      }
+
+      const category = Array.isArray(record.fields['Category (from Ingredient)'])
+        ? record.fields['Category (from Ingredient)'][0]
+        : record.fields['Category (from Ingredient)'] || 'Uncategorized';
+
+      categories[category] = (categories[category] || 0) + 1;
+    });
+
+    res.json({
+      success: true,
+      data: {
+        totalItems,
+        itemsCounted,
+        itemsPending,
+        totalValue,
+        categories,
+        significantVariances
+      }
+    });
+  } catch (error: any) {
+    console.error('Error fetching inventory summary:', error);
+    res.status(500).json({
+      success: false,
+      error: error.message
+    });
+  }
+});
+
+// PUT /api/inventory/:id - Update inventory item
+router.put('/:id', async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+    const { storageQty, productionLineQty, status, notes } = req.body;
+    const base = getAirtableBase();
+
+    const updateFields: any = {};
+
+    if (storageQty !== undefined) updateFields['Storage Qty'] = storageQty;
+    if (productionLineQty !== undefined) updateFields['Production Line Qty'] = productionLineQty;
+    if (status) updateFields['Status'] = status;
+    if (notes !== undefined) updateFields['Notes'] = notes;
+
+    await base('Physical Inventory').update(id, updateFields);
+
+    res.json({
+      success: true,
+      message: 'Inventory updated successfully'
+    });
+  } catch (error: any) {
+    console.error('Error updating inventory:', error);
+    res.status(500).json({
+      success: false,
+      error: error.message
+    });
+  }
+});
 
 // Helper function to process Excel file
 function processExcelFile(buffer: Buffer) {
