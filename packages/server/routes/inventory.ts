@@ -134,9 +134,15 @@ const upload = multer({
   },
 });
 
-// Helper function to get master ingredients from Airtable
+// Helper function to get master ingredients from Airtable with conversion data
 async function getMasterIngredients(base: Airtable.Base) {
-  const ingredientLookup: Record<string, { id: string; name: string; unit: string }> = {};
+  const ingredientLookup: Record<string, {
+    id: string;
+    name: string;
+    unit: string;
+    contains?: number;
+    referenceUnit?: string;
+  }> = {};
 
   try {
     const records = await base('Ingredients').select().all();
@@ -144,12 +150,16 @@ async function getMasterIngredients(base: Airtable.Base) {
     records.forEach((record) => {
       const name = record.fields['Ingredient Name'] as string;
       const unit = record.fields['Unit'] as string;
+      const contains = record.fields['Contains'] as number;
+      const referenceUnit = record.fields['Reference Unit'] as string;
 
       if (name) {
         ingredientLookup[name.toLowerCase().trim()] = {
           id: record.id,
           name: name.trim(),
           unit: unit || '',
+          contains: contains || undefined,
+          referenceUnit: referenceUnit || undefined,
         };
       }
     });
@@ -159,6 +169,24 @@ async function getMasterIngredients(base: Airtable.Base) {
     console.error('Error fetching master ingredients:', error);
     throw error;
   }
+}
+
+// Helper function to convert quantity from recipe unit to inventory/purchase unit
+function convertToInventoryUnit(
+  quantity: number,
+  recipeUnit: string,
+  contains?: number,
+  referenceUnit?: string
+): { convertedQty: number; displayUnit: string } {
+  // If we have conversion data (contains and referenceUnit), apply the conversion
+  if (contains && referenceUnit && contains !== 1.0) {
+    // For oz to lb: contains = 16, so we divide by 16
+    const convertedQty = quantity / contains;
+    return { convertedQty, displayUnit: referenceUnit };
+  }
+
+  // No conversion needed
+  return { convertedQty: quantity, displayUnit: recipeUnit };
 }
 
 // GET /api/inventory/dates - Get all unique count dates
@@ -234,6 +262,19 @@ router.get('/', async (req: Request, res: Response) => {
       const variance = countedQty - systemQty;
       const variancePercent = systemQty > 0 ? (variance / systemQty) * 100 : 0;
 
+      // Get conversion data from the Conversion Formula field
+      const conversionFormula = record.fields['Conversion Formula'] || 1;
+      const recipeUnit = Array.isArray(record.fields['Unit (from Ingredient)'])
+        ? record.fields['Unit (from Ingredient)'][0]
+        : record.fields['Unit (from Ingredient)'] || 'EA';
+
+      // The Conversion Formula in Airtable should already handle the conversion
+      // If it's 1, no conversion needed; otherwise it's already converted
+      const inventoryUnit = record.fields['Unit for Inventory'] || recipeUnit;
+
+      const inventoryValue = record.fields['Inventory Value'] || 0;
+      const inventoryValueDisplay = record.fields['Inventory Value (Display)'] || '';
+
       return {
         id: record.id,
         ingredientId: record.fields['Ingredient']?.[0] || '',
@@ -243,19 +284,23 @@ router.get('/', async (req: Request, res: Response) => {
         category: Array.isArray(record.fields['Category (from Ingredient)'])
           ? record.fields['Category (from Ingredient)'][0]
           : record.fields['Category (from Ingredient)'] || 'Uncategorized',
-        unit: Array.isArray(record.fields['Unit (from Ingredient)'])
-          ? record.fields['Unit (from Ingredient)'][0]
-          : record.fields['Unit (from Ingredient)'] || 'EA',
+        unit: recipeUnit,
+        inventoryUnit: inventoryUnit,
+        conversionFormula: conversionFormula,
         countDate: record.fields['Count Date'],
         storageQty,
         productionLineQty: lineQty,
         countedQty,
+        countedQtyConverted: countedQty * conversionFormula,
         systemQty,
+        systemQtyConverted: systemQty * conversionFormula,
         variance,
+        varianceConverted: variance * conversionFormula,
         variancePercent,
         status: record.fields['Status'] || 'Pending Count',
         notes: record.fields['Notes'] || '',
-        inventoryValue: record.fields['Inventory Value'] || 0
+        inventoryValue: inventoryValue,
+        inventoryValueDisplay: inventoryValueDisplay
       };
     });
 
@@ -1245,6 +1290,162 @@ router.post('/sync-odoo-quantities', async (req: Request, res: Response) => {
     return res.status(500).json({
       success: false,
       error: 'Failed to sync Odoo quantities',
+      message: error.message,
+    });
+  }
+});
+
+// POST /api/inventory/sync-uom-conversions - Upload UOM conversion data to Ingredients
+router.post('/sync-uom-conversions', async (req: Request, res: Response) => {
+  try {
+    console.log('🔄 Starting UOM conversion data sync...');
+
+    const base = getAirtableBase();
+
+    // UOM Conversion data - Approach A
+    const uomConversions = [
+      // Weight conversions - recipe in oz, purchase in lb
+      { sequence: 1, unitName: "oz", packageType: "", contains: 16.0, referenceUnit: "lb" },
+
+      // Volume conversions - recipe in fl oz, purchase in gallons
+      { sequence: 2, unitName: "fl oz", packageType: "", contains: 128.0, referenceUnit: "gal" },
+
+      // Metric weight - recipe in g, purchase in kg
+      { sequence: 3, unitName: "g", packageType: "", contains: 1000.0, referenceUnit: "kg" },
+
+      // Metric volume - recipe in ml, purchase in L
+      { sequence: 4, unitName: "ml", packageType: "", contains: 1000.0, referenceUnit: "L" },
+
+      // Common units that don't need conversion
+      { sequence: 100, unitName: "lb", packageType: "", contains: 1.0, referenceUnit: "" },
+      { sequence: 100, unitName: "kg", packageType: "", contains: 1.0, referenceUnit: "" },
+      { sequence: 100, unitName: "L", packageType: "", contains: 1.0, referenceUnit: "" },
+      { sequence: 100, unitName: "gal", packageType: "", contains: 1.0, referenceUnit: "" },
+      { sequence: 100, unitName: "Units", packageType: "", contains: 1.0, referenceUnit: "" },
+      { sequence: 100, unitName: "EA", packageType: "", contains: 1.0, referenceUnit: "" },
+      { sequence: 100, unitName: "each", packageType: "", contains: 1.0, referenceUnit: "" },
+      { sequence: 100, unitName: "CS", packageType: "", contains: 1.0, referenceUnit: "" },
+
+      // Package units
+      { sequence: 200, unitName: "1 lb bag", packageType: "bag", contains: 1.0, referenceUnit: "lb" },
+      { sequence: 200, unitName: "Pack of 6", packageType: "pack", contains: 1.0, referenceUnit: "Units" },
+      { sequence: 200, unitName: "Pack of 12", packageType: "pack", contains: 1.0, referenceUnit: "Units" },
+      { sequence: 200, unitName: "Pack of 20", packageType: "pack", contains: 1.0, referenceUnit: "Units" },
+      { sequence: 200, unitName: "Case of 4", packageType: "case", contains: 1.0, referenceUnit: "Units" },
+      { sequence: 200, unitName: "Case of 24", packageType: "case", contains: 1.0, referenceUnit: "Units" },
+
+      // Beverage units
+      { sequence: 300, unitName: "Pint", packageType: "", contains: 1.0, referenceUnit: "Pint" },
+      { sequence: 300, unitName: "750 ml", packageType: "bottle", contains: 1.0, referenceUnit: "Bottle" },
+    ];
+
+    // Fetch all ingredients
+    console.log('📋 Fetching ingredients...');
+    const ingredients = await base('Ingredients').select().all();
+    console.log(`✅ Found ${ingredients.length} ingredients`);
+
+    // Create a map of unit names to UOM conversion data
+    const uomMap = new Map();
+    uomConversions.forEach(uom => {
+      const key = uom.unitName.toLowerCase().trim();
+      uomMap.set(key, uom);
+    });
+
+    // Update ingredients with UOM conversion data
+    const updates: any[] = [];
+    let matched = 0;
+    let notMatched = 0;
+    const notMatchedUnits: string[] = [];
+
+    for (const ingredient of ingredients) {
+      const unit = ingredient.fields['Unit'] as string;
+      if (!unit) {
+        notMatched++;
+        continue;
+      }
+
+      const unitKey = unit.toLowerCase().trim();
+      const uomData = uomMap.get(unitKey);
+
+      if (uomData) {
+        updates.push({
+          id: ingredient.id,
+          fields: {
+            'Sequence': uomData.sequence,
+            'Package Type': uomData.packageType,
+            'Contains': uomData.contains,
+            'Reference Unit': uomData.referenceUnit,
+          },
+        });
+        matched++;
+      } else {
+        notMatched++;
+        if (!notMatchedUnits.includes(unit)) {
+          notMatchedUnits.push(unit);
+        }
+      }
+    }
+
+    console.log(`📊 Summary: Matched ${matched}, Not matched ${notMatched}`);
+
+    if (updates.length === 0) {
+      return res.json({
+        success: true,
+        message: 'No ingredients to update',
+        data: {
+          matched: 0,
+          notMatched: notMatched,
+          notMatchedUnits: notMatchedUnits,
+        },
+      });
+    }
+
+    // Update in batches of 10 (Airtable limit)
+    console.log(`📤 Updating ${updates.length} ingredients...`);
+    const batchSize = 10;
+    let updated = 0;
+
+    try {
+      for (let i = 0; i < updates.length; i += batchSize) {
+        const batch = updates.slice(i, i + batchSize);
+        await base('Ingredients').update(batch);
+        updated += batch.length;
+        console.log(`   Updated batch ${Math.floor(i / batchSize) + 1}/${Math.ceil(updates.length / batchSize)}`);
+      }
+    } catch (error: any) {
+      console.error(`❌ Error updating batch: ${error.message}`);
+
+      if (error.message.includes('UNKNOWN_FIELD_NAME')) {
+        return res.status(400).json({
+          success: false,
+          error: 'Missing required fields in Airtable',
+          message: 'Please add these fields to your Ingredients table: Sequence (Number), Package Type (Text), Contains (Number), Reference Unit (Text)',
+          details: error.message,
+        });
+      }
+
+      throw error;
+    }
+
+    console.log(`✅ Successfully updated ${updated} ingredients`);
+
+    return res.json({
+      success: true,
+      message: `Updated ${updated} ingredients with UOM conversion data`,
+      data: {
+        total: ingredients.length,
+        matched,
+        updated,
+        notMatched,
+        notMatchedUnits: notMatchedUnits.slice(0, 20), // Return first 20
+      },
+    });
+
+  } catch (error: any) {
+    console.error('❌ Error syncing UOM conversions:', error);
+    return res.status(500).json({
+      success: false,
+      error: 'Failed to sync UOM conversions',
       message: error.message,
     });
   }

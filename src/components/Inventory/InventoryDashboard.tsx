@@ -48,6 +48,7 @@ export const InventoryDashboard: React.FC = () => {
   const [generatingForms, setGeneratingForms] = useState(false);
   const [generatedForms, setGeneratedForms] = useState<any[]>([]);
   const [syncingOdoo, setSyncingOdoo] = useState(false);
+  const [syncingUOM, setSyncingUOM] = useState(false);
 
   // Load available dates on mount
   useEffect(() => {
@@ -233,6 +234,47 @@ export const InventoryDashboard: React.FC = () => {
       alert(`❌ Error generating Excel template: ${error.message}`);
     } finally {
       setGeneratingForms(false);
+    }
+  };
+
+  const handleSyncUOMConversions = async () => {
+    const confirmed = window.confirm(
+      'This will update UOM conversion data (Sequence, Package Type, Contains, Reference Unit) for all ingredients in Airtable.\n\nMake sure you have added these fields to your Ingredients table first.\n\nContinue?'
+    );
+
+    if (!confirmed) return;
+
+    setSyncingUOM(true);
+    try {
+      const response = await fetch(`${API_BASE_URL}/api/inventory/sync-uom-conversions`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+      });
+
+      const result = await response.json();
+
+      if (result.success) {
+        const msg = `✅ ${result.message}\n\n` +
+          `Total ingredients: ${result.data.total}\n` +
+          `Matched: ${result.data.matched}\n` +
+          `Updated: ${result.data.updated}\n` +
+          `Not matched: ${result.data.notMatched}` +
+          (result.data.notMatchedUnits?.length > 0 ? `\n\nUnmatched units: ${result.data.notMatchedUnits.join(', ')}` : '');
+
+        alert(msg);
+
+        // Reload inventory to show updated conversions
+        loadInventory();
+      } else {
+        alert(`❌ Error: ${result.message || result.error}`);
+      }
+    } catch (error) {
+      console.error('Error syncing UOM conversions:', error);
+      alert('❌ Error syncing UOM conversions. Check console for details.');
+    } finally {
+      setSyncingUOM(false);
     }
   };
 
@@ -465,6 +507,25 @@ export const InventoryDashboard: React.FC = () => {
 
         <button className="btn-refresh" onClick={loadInventory}>
           Refresh
+        </button>
+
+        <button
+          className="btn-sync-uom"
+          onClick={handleSyncUOMConversions}
+          disabled={syncingUOM}
+          style={{
+            backgroundColor: '#9C27B0',
+            color: 'white',
+            padding: '8px 16px',
+            border: 'none',
+            borderRadius: '4px',
+            cursor: syncingUOM ? 'not-allowed' : 'pointer',
+            opacity: syncingUOM ? 0.6 : 1,
+            fontWeight: '500',
+          }}
+          title="Sync UOM conversion data to Ingredients table"
+        >
+          {syncingUOM ? '⏳ Syncing UOM...' : '📐 Sync UOM Conversions'}
         </button>
 
         <button

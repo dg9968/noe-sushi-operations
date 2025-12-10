@@ -1,8 +1,8 @@
+// Load environment variables FIRST
+import './load-env';
+
 import express, { Request, Response, NextFunction, ErrorRequestHandler } from 'express';
 import cors from 'cors';
-import dotenv from 'dotenv';
-import path from 'path';
-import { fileURLToPath } from 'url';
 import Airtable from 'airtable';
 import recipesRouter from './routes/recipes';
 import toastRouter from './routes/toast';
@@ -10,11 +10,6 @@ import cogsRouter from './routes/cogs';
 import odooRouter from './routes/odoo';
 import odooSyncRouter from './routes/odoo-sync';
 import inventoryRouter from './routes/inventory';
-
-// Load environment variables from packages/server directory
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-dotenv.config({ path: path.join(__dirname, '.env') });
 
 const app = express();
 const PORT = process.env.PORT || process.env.API_PORT || 5000;
