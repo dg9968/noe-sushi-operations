@@ -151,7 +151,7 @@ async function getMasterIngredients(base: Airtable.Base) {
       const name = record.fields['Ingredient Name'] as string;
       const unit = record.fields['Unit'] as string;
       const contains = record.fields['Contains'] as number;
-      const referenceUnit = record.fields['Reference Unit'] as string;
+      const referenceUnit = record.fields['Purchase Unit'] as string;
 
       if (name) {
         ingredientLookup[name.toLowerCase().trim()] = {
@@ -188,6 +188,277 @@ function convertToInventoryUnit(
   // No conversion needed
   return { convertedQty: quantity, displayUnit: recipeUnit };
 }
+
+// GET /api/inventory/debug-areas - Debug endpoint to see raw area data
+router.get('/debug-areas', async (req: Request, res: Response) => {
+  try {
+    const base = getAirtableBase();
+
+    const ingredients = await base('Ingredients').select({
+      fields: ['Ingredient Name', 'Restaurant Physical Area', 'Category'],
+      maxRecords: 20
+    }).all();
+
+    const sampleData = ingredients.map(record => ({
+      id: record.id,
+      name: record.fields['Ingredient Name'],
+      area: record.fields['Restaurant Physical Area'],
+      areaType: typeof record.fields['Restaurant Physical Area'],
+      category: record.fields['Category']
+    }));
+
+    res.json({
+      success: true,
+      message: 'Sample of first 20 ingredients',
+      data: sampleData
+    });
+  } catch (error: any) {
+    res.status(500).json({
+      success: false,
+      error: error.message
+    });
+  }
+});
+
+// GET /api/inventory/areas - Get all physical areas with summary data
+router.get('/areas', async (req: Request, res: Response) => {
+  try {
+    const base = getAirtableBase();
+
+    console.log('📋 Fetching all ingredients to get areas...');
+
+    // Fetch all ingredients to get unique areas
+    const ingredients = await base('Ingredients').select({
+      fields: ['Ingredient Name', 'Restaurant Physical Area']
+    }).all();
+
+    console.log(`✅ Found ${ingredients.length} total ingredients`);
+
+    // Count items per area
+    const areaMap: Record<string, { totalItems: number }> = {};
+    let noAreaCount = 0;
+
+    ingredients.forEach(record => {
+      const area = record.fields['Restaurant Physical Area'] as string;
+      if (!area) {
+        noAreaCount++;
+        return;
+      }
+
+      if (!areaMap[area]) {
+        areaMap[area] = { totalItems: 0 };
+      }
+      areaMap[area].totalItems++;
+    });
+
+    console.log(`📊 Areas found: ${Object.keys(areaMap).join(', ')}`);
+    console.log(`⚠️  ${noAreaCount} ingredients have no area assigned`);
+
+    // Get recent inventory counts per area
+    const inventoryRecords = await base('Physical Inventory').select({
+      fields: ['Count Date', 'Storage Qty', 'Production Line Qty', 'Ingredient Name (from Ingredient)']
+    }).all();
+
+    // Build area summaries
+    const areaSummaries = Object.entries(areaMap).map(([area, data]) => {
+      // Find most recent count date for this area (simplified - would need area field in inventory)
+      const recentCounts = inventoryRecords.filter(r => {
+        const storageQty = r.fields['Storage Qty'] as number || 0;
+        const lineQty = r.fields['Production Line Qty'] as number || 0;
+        return storageQty > 0 || lineQty > 0;
+      });
+
+      const countedItems = recentCounts.length;
+      const dates = recentCounts
+        .map(r => r.fields['Count Date'])
+        .filter(d => d)
+        .sort()
+        .reverse();
+
+      return {
+        area,
+        totalItems: data.totalItems,
+        countedItems: Math.min(countedItems, data.totalItems), // Cap at total items
+        lastCountDate: dates[0] || null
+      };
+    }).sort((a, b) => a.area.localeCompare(b.area));
+
+    // If no areas found, add a helpful message
+    if (areaSummaries.length === 0) {
+      return res.json({
+        success: true,
+        data: [],
+        message: `No areas found. Total ingredients: ${ingredients.length}. Make sure ingredients have a "Restaurant Physical Area" field set.`
+      });
+    }
+
+    res.json({
+      success: true,
+      data: areaSummaries
+    });
+  } catch (error: any) {
+    console.error('Error fetching areas:', error);
+    res.status(500).json({
+      success: false,
+      error: error.message
+    });
+  }
+});
+
+// GET /api/inventory/area-items - Get items for a specific area for tablet counting
+router.get('/area-items', async (req: Request, res: Response) => {
+  try {
+    const { area, countDate } = req.query;
+
+    if (!area) {
+      return res.status(400).json({
+        success: false,
+        error: 'Area parameter is required'
+      });
+    }
+
+    const base = getAirtableBase();
+
+    // Escape single quotes in area name for Airtable formula
+    const escapedArea = (area as string).replace(/'/g, "\\'");
+
+    console.log(`📋 Fetching ingredients for area: "${area}"`);
+
+    // Use FIND for more flexible matching (works with arrays and text)
+    // Also try exact match as fallback
+    // Note: Sort by Shelf Location first if available, then Category, then Name
+    let ingredients = await base('Ingredients').select({
+      filterByFormula: `OR({Restaurant Physical Area} = '${escapedArea}', FIND('${escapedArea}', ARRAYJOIN({Restaurant Physical Area}, ',')) > 0)`,
+      fields: ['Ingredient Name', 'Category', 'Unit', 'Purchase Unit', 'Restaurant Physical Area', 'Shelf Location']
+    }).all();
+
+    // Sort ingredients: Shelf Location (alphanumeric) → Category → Name
+    ingredients.sort((a, b) => {
+      const shelfA = (a.fields['Shelf Location'] as string || 'ZZZ').toUpperCase();
+      const shelfB = (b.fields['Shelf Location'] as string || 'ZZZ').toUpperCase();
+      if (shelfA !== shelfB) return shelfA.localeCompare(shelfB, undefined, { numeric: true });
+
+      const catA = (Array.isArray(a.fields['Category']) ? a.fields['Category'][0] : a.fields['Category'] || '') as string;
+      const catB = (Array.isArray(b.fields['Category']) ? b.fields['Category'][0] : b.fields['Category'] || '') as string;
+      if (catA !== catB) return catA.localeCompare(catB);
+
+      const nameA = (a.fields['Ingredient Name'] as string || '');
+      const nameB = (b.fields['Ingredient Name'] as string || '');
+      return nameA.localeCompare(nameB);
+    });
+
+    console.log(`✅ Found ${ingredients.length} ingredients for area: "${area}"`);
+
+    // If no ingredients found, try fetching all and filtering manually (debug fallback)
+    if (ingredients.length === 0) {
+      console.log('⚠️  No ingredients found with filter. Trying manual filter...');
+      const allIngredients = await base('Ingredients').select({
+        fields: ['Ingredient Name', 'Category', 'Unit', 'Purchase Unit', 'Restaurant Physical Area', 'Shelf Location']
+      }).all();
+
+      ingredients = allIngredients.filter(record => {
+        const recordArea = record.fields['Restaurant Physical Area'];
+        if (!recordArea) return false;
+        if (Array.isArray(recordArea)) {
+          return recordArea.some(a => a === area || a.includes(area as string));
+        }
+        return recordArea === area || (recordArea as string).includes(area as string);
+      });
+
+      // Apply same sorting as above
+      ingredients.sort((a, b) => {
+        const shelfA = (a.fields['Shelf Location'] as string || 'ZZZ').toUpperCase();
+        const shelfB = (b.fields['Shelf Location'] as string || 'ZZZ').toUpperCase();
+        if (shelfA !== shelfB) return shelfA.localeCompare(shelfB, undefined, { numeric: true });
+
+        const catA = (Array.isArray(a.fields['Category']) ? a.fields['Category'][0] : a.fields['Category'] || '') as string;
+        const catB = (Array.isArray(b.fields['Category']) ? b.fields['Category'][0] : b.fields['Category'] || '') as string;
+        if (catA !== catB) return catA.localeCompare(catB);
+
+        const nameA = (a.fields['Ingredient Name'] as string || '');
+        const nameB = (b.fields['Ingredient Name'] as string || '');
+        return nameA.localeCompare(nameB);
+      });
+
+      console.log(`✅ Manual filter found ${ingredients.length} ingredients for area: "${area}"`);
+    }
+
+    // Fetch existing inventory records for these ingredients
+    const inventoryRecords = await base('Physical Inventory').select({
+      filterByFormula: countDate ? `DATESTR({Count Date}) = '${countDate}'` : ''
+    }).all();
+
+    // Create a map of ingredient ID to inventory record
+    const inventoryMap: Record<string, any> = {};
+    inventoryRecords.forEach(record => {
+      const ingredientId = (record.fields['Ingredient'] as string[])?.[0];
+      if (ingredientId) {
+        inventoryMap[ingredientId] = record;
+      }
+    });
+
+    // Get previous counts (from most recent date before current)
+    const allDates = [...new Set(inventoryRecords.map(r => r.fields['Count Date']).filter(d => d))].sort().reverse();
+    const previousDate = countDate ? allDates.find(d => d && d < countDate) : allDates[1];
+
+    const previousCounts: Record<string, number> = {};
+    if (previousDate) {
+      inventoryRecords.forEach(record => {
+        if (record.fields['Count Date'] === previousDate) {
+          const ingredientId = (record.fields['Ingredient'] as string[])?.[0];
+          const storageQty = record.fields['Storage Qty'] as number || 0;
+          const lineQty = record.fields['Production Line Qty'] as number || 0;
+          if (ingredientId) {
+            previousCounts[ingredientId] = storageQty + lineQty;
+          }
+        }
+      });
+    }
+
+    // Build response items
+    const items = ingredients.map(ingredient => {
+      const inventoryRecord = inventoryMap[ingredient.id];
+      const storageQty = inventoryRecord?.fields['Storage Qty'] || 0;
+      const lineQty = inventoryRecord?.fields['Production Line Qty'] || 0;
+
+      return {
+        id: inventoryRecord?.id || `new-${ingredient.id}`,
+        ingredientId: ingredient.id,
+        ingredientName: ingredient.fields['Ingredient Name'] as string,
+        category: Array.isArray(ingredient.fields['Category'])
+          ? (ingredient.fields['Category'] as string[])[0]
+          : ingredient.fields['Category'] as string || 'Uncategorized',
+        unit: ingredient.fields['Unit'] as string || 'EA',
+        inventoryUnit: ingredient.fields['Purchase Unit'] as string || ingredient.fields['Unit'] as string,
+        shelfLocation: ingredient.fields['Shelf Location'] as string || '',
+        storageQty,
+        productionLineQty: lineQty,
+        countedQty: storageQty + lineQty,
+        previousCount: previousCounts[ingredient.id] || 0,
+        status: (storageQty > 0 || lineQty > 0) ? 'Counted' : 'Pending Count',
+        notes: inventoryRecord?.fields['Notes'] || '',
+        needsCreate: !inventoryRecord // Flag to indicate new record needed
+      };
+    });
+
+    res.json({
+      success: true,
+      data: items,
+      meta: {
+        area,
+        countDate: countDate || new Date().toISOString().split('T')[0],
+        totalItems: items.length,
+        countedItems: items.filter(i => i.storageQty > 0 || i.productionLineQty > 0).length
+      }
+    });
+  } catch (error: any) {
+    console.error('Error fetching area items:', error);
+    res.status(500).json({
+      success: false,
+      error: error.message
+    });
+  }
+});
 
 // GET /api/inventory/dates - Get all unique count dates
 router.get('/dates', async (req: Request, res: Response) => {
@@ -393,7 +664,7 @@ router.get('/summary', async (req: Request, res: Response) => {
 router.put('/:id', async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
-    const { storageQty, productionLineQty, status, notes } = req.body;
+    const { storageQty, productionLineQty, status, notes, ingredientId, countDate } = req.body;
     const base = getAirtableBase();
 
     const updateFields: any = {};
@@ -403,12 +674,38 @@ router.put('/:id', async (req: Request, res: Response) => {
     if (status) updateFields['Status'] = status;
     if (notes !== undefined) updateFields['Notes'] = notes;
 
-    await base('Physical Inventory').update(id, updateFields);
+    // Check if this is a new record (ID starts with "new-")
+    if (id.startsWith('new-') && ingredientId) {
+      // Create a new Physical Inventory record
+      const createFields: any = {
+        'Ingredient': [ingredientId],
+        'Count Date': countDate || new Date().toISOString().split('T')[0],
+        'Storage Qty': storageQty || 0,
+        'Production Line Qty': productionLineQty || 0,
+        'Status': status || 'Counted',
+      };
 
-    res.json({
-      success: true,
-      message: 'Inventory updated successfully'
-    });
+      if (notes) createFields['Notes'] = notes;
+
+      const newRecord = await base('Physical Inventory').create(createFields);
+
+      res.json({
+        success: true,
+        message: 'Inventory record created successfully',
+        data: {
+          id: newRecord.id,
+          created: true
+        }
+      });
+    } else {
+      // Update existing record
+      await base('Physical Inventory').update(id, updateFields);
+
+      res.json({
+        success: true,
+        message: 'Inventory updated successfully'
+      });
+    }
   } catch (error: any) {
     console.error('Error updating inventory:', error);
     res.status(500).json({
@@ -1316,8 +1613,9 @@ router.post('/sync-uom-conversions', async (req: Request, res: Response) => {
       // Metric volume - recipe in ml, purchase in L
       { sequence: 4, unitName: "ml", packageType: "", contains: 1000.0, referenceUnit: "L" },
 
-      // Common units that don't need conversion
+      // Common units that don't need conversion (already in purchase units)
       { sequence: 100, unitName: "lb", packageType: "", contains: 1.0, referenceUnit: "" },
+      { sequence: 100, unitName: "LB", packageType: "", contains: 1.0, referenceUnit: "" },
       { sequence: 100, unitName: "kg", packageType: "", contains: 1.0, referenceUnit: "" },
       { sequence: 100, unitName: "L", packageType: "", contains: 1.0, referenceUnit: "" },
       { sequence: 100, unitName: "gal", packageType: "", contains: 1.0, referenceUnit: "" },
@@ -1325,14 +1623,19 @@ router.post('/sync-uom-conversions', async (req: Request, res: Response) => {
       { sequence: 100, unitName: "EA", packageType: "", contains: 1.0, referenceUnit: "" },
       { sequence: 100, unitName: "each", packageType: "", contains: 1.0, referenceUnit: "" },
       { sequence: 100, unitName: "CS", packageType: "", contains: 1.0, referenceUnit: "" },
+      { sequence: 100, unitName: "CT", packageType: "", contains: 1.0, referenceUnit: "" },
+      { sequence: 100, unitName: "Pint", packageType: "", contains: 1.0, referenceUnit: "" },
+      { sequence: 100, unitName: "qt", packageType: "", contains: 1.0, referenceUnit: "" },
+      { sequence: 100, unitName: "QT", packageType: "", contains: 1.0, referenceUnit: "" },
 
-      // Package units
-      { sequence: 200, unitName: "1 lb bag", packageType: "bag", contains: 1.0, referenceUnit: "lb" },
-      { sequence: 200, unitName: "Pack of 6", packageType: "pack", contains: 1.0, referenceUnit: "Units" },
-      { sequence: 200, unitName: "Pack of 12", packageType: "pack", contains: 1.0, referenceUnit: "Units" },
-      { sequence: 200, unitName: "Pack of 20", packageType: "pack", contains: 1.0, referenceUnit: "Units" },
-      { sequence: 200, unitName: "Case of 4", packageType: "case", contains: 1.0, referenceUnit: "Units" },
-      { sequence: 200, unitName: "Case of 24", packageType: "case", contains: 1.0, referenceUnit: "Units" },
+      // Package units - specific package types with conversions
+      { sequence: 200, unitName: "Case 2 bags of 5lb", packageType: "case", contains: 160.0, referenceUnit: "each" },
+      { sequence: 201, unitName: "Pack of 6", packageType: "pack", contains: 6.0, referenceUnit: "each" },
+      { sequence: 201, unitName: "Pack of 12", packageType: "pack", contains: 12.0, referenceUnit: "each" },
+      { sequence: 201, unitName: "Pack of 20", packageType: "pack", contains: 20.0, referenceUnit: "each" },
+      { sequence: 201, unitName: "Case of 4", packageType: "case", contains: 4.0, referenceUnit: "each" },
+      { sequence: 201, unitName: "Case of 24", packageType: "case", contains: 24.0, referenceUnit: "each" },
+      { sequence: 201, unitName: "1 lb bag", packageType: "bag", contains: 16.0, referenceUnit: "oz" },
 
       // Beverage units
       { sequence: 300, unitName: "Pint", packageType: "", contains: 1.0, referenceUnit: "Pint" },
@@ -1374,7 +1677,7 @@ router.post('/sync-uom-conversions', async (req: Request, res: Response) => {
             'Sequence': uomData.sequence,
             'Package Type': uomData.packageType,
             'Contains': uomData.contains,
-            'Reference Unit': uomData.referenceUnit,
+            'Purchase Unit': uomData.referenceUnit,
           },
         });
         matched++;
@@ -1419,7 +1722,7 @@ router.post('/sync-uom-conversions', async (req: Request, res: Response) => {
         return res.status(400).json({
           success: false,
           error: 'Missing required fields in Airtable',
-          message: 'Please add these fields to your Ingredients table: Sequence (Number), Package Type (Text), Contains (Number), Reference Unit (Text)',
+          message: 'Please add these fields to your Ingredients table: Sequence (Number), Package Type (Text), Contains (Number), Purchase Unit (Text)',
           details: error.message,
         });
       }

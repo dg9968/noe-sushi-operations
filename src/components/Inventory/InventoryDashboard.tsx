@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { InventoryUpload } from './InventoryUpload';
+import { TabletCount } from './TabletCount';
 import './InventoryDashboard.css';
 
 const API_BASE_URL = 'http://localhost:5000';
@@ -10,6 +11,7 @@ interface InventoryItem {
   ingredientName: string;
   category: string;
   unit: string;
+  inventoryUnit?: string;
   countDate: string;
   storageQty: number;
   productionLineQty: number;
@@ -19,6 +21,7 @@ interface InventoryItem {
   status: string;
   notes?: string;
   inventoryValue: number;
+  inventoryValueDisplay?: string;
 }
 
 interface InventorySummary {
@@ -45,10 +48,10 @@ export const InventoryDashboard: React.FC = () => {
     notes?: string
   }>({});
   const [showUpload, setShowUpload] = useState(false);
+  const [showTabletCount, setShowTabletCount] = useState(false);
   const [generatingForms, setGeneratingForms] = useState(false);
   const [generatedForms, setGeneratedForms] = useState<any[]>([]);
   const [syncingOdoo, setSyncingOdoo] = useState(false);
-  const [syncingUOM, setSyncingUOM] = useState(false);
 
   // Load available dates on mount
   useEffect(() => {
@@ -237,47 +240,6 @@ export const InventoryDashboard: React.FC = () => {
     }
   };
 
-  const handleSyncUOMConversions = async () => {
-    const confirmed = window.confirm(
-      'This will update UOM conversion data (Sequence, Package Type, Contains, Reference Unit) for all ingredients in Airtable.\n\nMake sure you have added these fields to your Ingredients table first.\n\nContinue?'
-    );
-
-    if (!confirmed) return;
-
-    setSyncingUOM(true);
-    try {
-      const response = await fetch(`${API_BASE_URL}/api/inventory/sync-uom-conversions`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-      });
-
-      const result = await response.json();
-
-      if (result.success) {
-        const msg = `✅ ${result.message}\n\n` +
-          `Total ingredients: ${result.data.total}\n` +
-          `Matched: ${result.data.matched}\n` +
-          `Updated: ${result.data.updated}\n` +
-          `Not matched: ${result.data.notMatched}` +
-          (result.data.notMatchedUnits?.length > 0 ? `\n\nUnmatched units: ${result.data.notMatchedUnits.join(', ')}` : '');
-
-        alert(msg);
-
-        // Reload inventory to show updated conversions
-        loadInventory();
-      } else {
-        alert(`❌ Error: ${result.message || result.error}`);
-      }
-    } catch (error) {
-      console.error('Error syncing UOM conversions:', error);
-      alert('❌ Error syncing UOM conversions. Check console for details.');
-    } finally {
-      setSyncingUOM(false);
-    }
-  };
-
   const handleSyncOdooQuantities = async () => {
     if (!selectedDate) {
       alert('⚠️ Please select a count date first');
@@ -330,12 +292,27 @@ export const InventoryDashboard: React.FC = () => {
           <h1>Physical Inventory</h1>
           <p>Track and manage monthly inventory counts</p>
         </div>
-        <div style={{ display: 'flex', gap: '10px' }}>
+        <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
+          <button
+            className="btn-tablet-count"
+            onClick={() => setShowTabletCount(true)}
+            style={{
+              backgroundColor: '#9C27B0',
+              color: 'white',
+              padding: '10px 20px',
+              border: 'none',
+              borderRadius: '4px',
+              cursor: 'pointer',
+              fontWeight: '500',
+            }}
+          >
+            Tablet Count
+          </button>
           <button
             className="btn-toggle-upload"
             onClick={() => setShowUpload(!showUpload)}
           >
-            {showUpload ? '📋 View Inventory' : '📤 Upload from Excel'}
+            {showUpload ? 'View Inventory' : 'Upload from Excel'}
           </button>
           <button
             className="btn-generate-excel"
@@ -372,7 +349,12 @@ export const InventoryDashboard: React.FC = () => {
         </div>
       </header>
 
-      {showUpload ? (
+      {showTabletCount ? (
+        <TabletCount onBack={() => {
+          setShowTabletCount(false);
+          loadInventory();
+        }} />
+      ) : showUpload ? (
         <InventoryUpload onUploadComplete={handleUploadComplete} />
       ) : (
         <>
@@ -510,25 +492,6 @@ export const InventoryDashboard: React.FC = () => {
         </button>
 
         <button
-          className="btn-sync-uom"
-          onClick={handleSyncUOMConversions}
-          disabled={syncingUOM}
-          style={{
-            backgroundColor: '#9C27B0',
-            color: 'white',
-            padding: '8px 16px',
-            border: 'none',
-            borderRadius: '4px',
-            cursor: syncingUOM ? 'not-allowed' : 'pointer',
-            opacity: syncingUOM ? 0.6 : 1,
-            fontWeight: '500',
-          }}
-          title="Sync UOM conversion data to Ingredients table"
-        >
-          {syncingUOM ? '⏳ Syncing UOM...' : '📐 Sync UOM Conversions'}
-        </button>
-
-        <button
           className="btn-sync-odoo"
           onClick={handleSyncOdooQuantities}
           disabled={syncingOdoo || !selectedDate}
@@ -555,9 +518,7 @@ export const InventoryDashboard: React.FC = () => {
             <tr>
               <th>Ingredient</th>
               <th>Category</th>
-              <th>Unit</th>
-              <th>Storage Qty</th>
-              <th>Production Line Qty</th>
+              <th>Purchase Unit</th>
               <th>Total Counted</th>
               <th>Variance</th>
               <th>Variance %</th>
@@ -572,41 +533,7 @@ export const InventoryDashboard: React.FC = () => {
               <tr key={item.id} className={editingId === item.id ? 'editing' : ''}>
                 <td className="ingredient-name">{item.ingredientName}</td>
                 <td>{item.category}</td>
-                <td>{item.unit}</td>
-                <td className="numeric">
-                  {editingId === item.id ? (
-                    <input
-                      type="number"
-                      step="0.01"
-                      value={editValues.storageQty || ''}
-                      onChange={(e) => setEditValues({
-                        ...editValues,
-                        storageQty: parseFloat(e.target.value) || 0
-                      })}
-                      className="edit-input"
-                      placeholder="Storage"
-                    />
-                  ) : (
-                    item.storageQty?.toFixed(2) || '0.00'
-                  )}
-                </td>
-                <td className="numeric">
-                  {editingId === item.id ? (
-                    <input
-                      type="number"
-                      step="0.01"
-                      value={editValues.productionLineQty || ''}
-                      onChange={(e) => setEditValues({
-                        ...editValues,
-                        productionLineQty: parseFloat(e.target.value) || 0
-                      })}
-                      className="edit-input"
-                      placeholder="Production"
-                    />
-                  ) : (
-                    item.productionLineQty?.toFixed(2) || '0.00'
-                  )}
-                </td>
+                <td>{item.inventoryUnit || item.unit}</td>
                 <td className="numeric">
                   {item.countedQty?.toFixed(2) || '0.00'}
                 </td>

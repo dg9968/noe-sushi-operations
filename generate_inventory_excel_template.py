@@ -71,26 +71,27 @@ def create_inventory_sheet(wb, area_name, ingredients, sheet_index):
 
     # Set column widths
     ws.column_dimensions['A'].width = 5   # #
-    ws.column_dimensions['B'].width = 35  # Ingredient Name
-    ws.column_dimensions['C'].width = 18  # Category
-    ws.column_dimensions['D'].width = 8   # Unit
-    ws.column_dimensions['E'].width = 12  # Storage
-    ws.column_dimensions['F'].width = 12  # Line
-    ws.column_dimensions['G'].width = 12  # Total
-    ws.column_dimensions['H'].width = 25  # Notes
+    ws.column_dimensions['B'].width = 10  # Shelf Location
+    ws.column_dimensions['C'].width = 35  # Ingredient Name
+    ws.column_dimensions['D'].width = 18  # Category
+    ws.column_dimensions['E'].width = 8   # Unit
+    ws.column_dimensions['F'].width = 12  # Storage
+    ws.column_dimensions['G'].width = 12  # Line
+    ws.column_dimensions['H'].width = 12  # Total
+    ws.column_dimensions['I'].width = 25  # Notes
 
     # Add logo placeholder and title (row 1-3)
-    ws.merge_cells('A1:H1')
+    ws.merge_cells('A1:I1')
     ws['A1'] = 'PHYSICAL INVENTORY COUNT SHEET'
     ws['A1'].font = title_font
     ws['A1'].alignment = center_align
 
-    ws.merge_cells('A2:H2')
+    ws.merge_cells('A2:I2')
     ws['A2'] = f'Location: {area_name}'
     ws['A2'].font = subtitle_font
     ws['A2'].alignment = center_align
 
-    ws.merge_cells('A3:H3')
+    ws.merge_cells('A3:I3')
     ws['A3'] = f'Date: _______________    Counted by: _______________    Page: ___'
     ws['A3'].alignment = center_align
 
@@ -98,14 +99,14 @@ def create_inventory_sheet(wb, area_name, ingredients, sheet_index):
     current_row = 4
 
     # Add instructions row
-    ws.merge_cells(f'A{current_row}:H{current_row}')
-    ws[f'A{current_row}'] = 'Instructions: Count items in Storage (Bodega) and Production Line separately. Total will be calculated automatically.'
+    ws.merge_cells(f'A{current_row}:I{current_row}')
+    ws[f'A{current_row}'] = 'Instructions: Count items in Storage (Bodega) and Production Line separately. Items sorted by Shelf Location.'
     ws[f'A{current_row}'].font = Font(italic=True, size=10)
     ws[f'A{current_row}'].alignment = left_align
     current_row += 1
 
     # Header row
-    headers = ['#', 'Ingredient Name', 'Category', 'Unit', 'Storage', 'Line', 'Total', 'Notes']
+    headers = ['#', 'Shelf', 'Ingredient Name', 'Category', 'Unit', 'Storage', 'Line', 'Total', 'Notes']
     for col_idx, header in enumerate(headers, 1):
         cell = ws.cell(row=current_row, column=col_idx)
         cell.value = header
@@ -116,8 +117,12 @@ def create_inventory_sheet(wb, area_name, ingredients, sheet_index):
 
     current_row += 1
 
-    # Sort ingredients by category, then by name
-    sorted_ingredients = sorted(ingredients, key=lambda x: (x['category'], x['name']))
+    # Sort ingredients by shelf location (alphanumeric), then category, then name
+    def sort_key(x):
+        shelf = x.get('shelf_location', '') or 'ZZZ'  # Items without shelf go last
+        return (shelf.upper(), x['category'], x['name'])
+
+    sorted_ingredients = sorted(ingredients, key=sort_key)
 
     # Add data rows grouped by category
     current_category = None
@@ -129,7 +134,7 @@ def create_inventory_sheet(wb, area_name, ingredients, sheet_index):
             current_category = ingredient['category']
 
             # Category header row
-            ws.merge_cells(f'A{current_row}:H{current_row}')
+            ws.merge_cells(f'A{current_row}:I{current_row}')
             cell = ws[f'A{current_row}']
             cell.value = f'=== {current_category} ==='
             cell.font = category_font
@@ -140,31 +145,32 @@ def create_inventory_sheet(wb, area_name, ingredients, sheet_index):
 
         # Data row
         ws.cell(row=current_row, column=1, value=item_number).alignment = center_align
-        ws.cell(row=current_row, column=2, value=ingredient['name']).alignment = left_align
-        ws.cell(row=current_row, column=3, value=ingredient['category']).alignment = left_align
-        ws.cell(row=current_row, column=4, value=ingredient['unit']).alignment = center_align
+        ws.cell(row=current_row, column=2, value=ingredient.get('shelf_location', '')).alignment = center_align
+        ws.cell(row=current_row, column=3, value=ingredient['name']).alignment = left_align
+        ws.cell(row=current_row, column=4, value=ingredient['category']).alignment = left_align
+        ws.cell(row=current_row, column=5, value=ingredient['unit']).alignment = center_align
 
         # Storage (Bodega) - empty for manual entry
-        storage_cell = ws.cell(row=current_row, column=5, value='')
+        storage_cell = ws.cell(row=current_row, column=6, value='')
         storage_cell.alignment = center_align
         storage_cell.fill = PatternFill(start_color="FFFFCC", end_color="FFFFCC", fill_type="solid")
 
         # Line - empty for manual entry
-        line_cell = ws.cell(row=current_row, column=6, value='')
+        line_cell = ws.cell(row=current_row, column=7, value='')
         line_cell.alignment = center_align
         line_cell.fill = PatternFill(start_color="FFFFCC", end_color="FFFFCC", fill_type="solid")
 
         # Total - formula to sum Storage + Line
-        total_cell = ws.cell(row=current_row, column=7)
-        total_cell.value = f'=E{current_row}+F{current_row}'
+        total_cell = ws.cell(row=current_row, column=8)
+        total_cell.value = f'=F{current_row}+G{current_row}'
         total_cell.alignment = center_align
         total_cell.number_format = '0.00'
 
         # Notes - empty for manual entry
-        ws.cell(row=current_row, column=8, value='').alignment = left_align
+        ws.cell(row=current_row, column=9, value='').alignment = left_align
 
         # Apply borders to all cells
-        for col in range(1, 9):
+        for col in range(1, 10):
             ws.cell(row=current_row, column=col).border = border
 
         current_row += 1
@@ -172,7 +178,7 @@ def create_inventory_sheet(wb, area_name, ingredients, sheet_index):
 
     # Add summary row
     current_row += 1
-    ws.merge_cells(f'A{current_row}:H{current_row}')
+    ws.merge_cells(f'A{current_row}:I{current_row}')
     ws[f'A{current_row}'] = f'Total Items: {len(sorted_ingredients)}    |    For Import: Save as INVENTARIO_MES_[MONTH].xlsm with sheet name "Inventory_Sheet"'
     ws[f'A{current_row}'].font = Font(bold=True, size=10)
     ws[f'A{current_row}'].alignment = Alignment(horizontal='right', vertical='center')
@@ -211,7 +217,10 @@ def main():
         fields = record['fields']
         name = fields.get('Ingredient Name', '').strip()
         area = fields.get('Restaurant Physical Area', 'Unassigned').strip()
-        unit = fields.get('Unit', 'EA')
+        # Use Purchase Unit for inventory counting, fallback to Unit if not set
+        purchase_unit = fields.get('Purchase Unit', fields.get('Unit', 'EA'))
+        # Get shelf location for physical ordering
+        shelf_location = fields.get('Shelf Location', '').strip() if fields.get('Shelf Location') else ''
 
         # Handle category (can be array or string)
         category = fields.get('Category', 'Uncategorized')
@@ -224,7 +233,8 @@ def main():
         ingredients_by_area[area].append({
             'name': name,
             'category': category,
-            'unit': unit
+            'unit': purchase_unit,  # Use Purchase Unit for inventory template
+            'shelf_location': shelf_location  # Physical location on shelf (e.g., "A1", "B2")
         })
 
     print(f"Found ingredients in {len(ingredients_by_area)} different areas:\n")

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ChefHat, Sheet, Waypoints, Package } from 'lucide-react';
+import { ChefHat, Sheet, Waypoints, Package, BookOpen, Carrot } from 'lucide-react';
 import { Button } from './components/ui/button';
 import DocumentManager from './components/DocumentManager/DocumentManager';
 import OptimizedRecipeManager from './components/RecipeManager/OptimizedRecipeManager';
@@ -8,8 +8,10 @@ import CostManagement from './components/CostManagement/CostManagement';
 import COGSCalculationToast from './components/COGSCalculationToast/COGSCalculationToast';
 import ToastIntegration from './components/ToastIntegration/ToastIntegration';
 import { InventoryDashboard } from './components/Inventory/InventoryDashboard';
+import DocumentationViewer from './components/Documentation/DocumentationViewer';
+import { IngredientManager } from './components/Ingredients/IngredientManager';
 
-type TabType = 'documents' | 'recipes' | 'cost-management' | 'cogs-toast' | 'odoo' | 'toast-integration' | 'inventory';
+type TabType = 'documents' | 'recipes' | 'cost-management' | 'cogs-toast' | 'odoo' | 'toast-integration' | 'inventory' | 'documentation' | 'ingredients';
 
 function App() {
   const [activeTab, setActiveTab] = useState<TabType>('recipes');
@@ -30,6 +32,10 @@ function App() {
         return <ToastIntegration />;
       case 'inventory':
         return <InventoryDashboard />;
+      case 'documentation':
+        return <DocumentationViewer />;
+      case 'ingredients':
+        return <IngredientManager />;
       default:
         return <DocumentManager />;
     }
@@ -82,6 +88,15 @@ function App() {
               Inventory
             </Button>
             <Button
+              variant={activeTab === 'ingredients' ? "default" : "secondary"}
+              size="lg"
+              className={activeTab === 'ingredients' ? "bg-rose-500 hover:bg-rose-600" : ""}
+              onClick={() => setActiveTab('ingredients')}
+            >
+              <Carrot className="mr-2" size={25} />
+              Ingredients
+            </Button>
+            <Button
               variant={activeTab === 'cogs-toast' ? "default" : "secondary"}
               size="lg"
               className={activeTab === 'cogs-toast' ? "bg-rose-500 hover:bg-rose-600" : ""}
@@ -113,6 +128,15 @@ function App() {
               onClick={() => setActiveTab('documents')}
             >
               📄 Document Manager
+            </Button>
+            <Button
+              variant={activeTab === 'documentation' ? "default" : "secondary"}
+              size="lg"
+              className={activeTab === 'documentation' ? "bg-rose-500 hover:bg-rose-600" : ""}
+              onClick={() => setActiveTab('documentation')}
+            >
+              <BookOpen className="mr-2" size={20} />
+              Documentation
             </Button>
           </nav>
         </div>

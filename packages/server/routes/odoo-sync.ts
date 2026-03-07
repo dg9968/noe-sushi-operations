@@ -135,13 +135,13 @@ router.post('/ingredients', async (req: Request, res: Response) => {
       throw new Error('Odoo credentials not configured. Please set ODOO_USERNAME and ODOO_PASSWORD in .env file');
     }
 
-    // Get all products from Odoo
+    // Get all products from Odoo with vendor information
     const odooProducts = await executeOdooRPC(
       'product.product',
       'search_read',
       [[]],
       {
-        fields: ['id', 'name', 'standard_price', 'uom_name', 'categ_id'],
+        fields: ['id', 'name', 'standard_price', 'uom_name', 'categ_id', 'seller_ids'],
         limit: 1000,
       }
     );
@@ -217,15 +217,59 @@ router.post('/ingredients', async (req: Request, res: Response) => {
         }
 
         const currentPrice = record.fields['Unit Cost'] as number || 0;
+        const currentSupplier = record.fields['Supplier'] as string || '';
 
-        // Only update if price has changed (tolerance of 0.001)
-        if (Math.abs(currentPrice - pricePerOz) > 0.001) {
+        // Fetch vendor information if seller_ids exist
+        let vendorName = '';
+        if (odooProduct.seller_ids && odooProduct.seller_ids.length > 0) {
+          try {
+            // Get the first vendor (primary vendor)
+            const vendorId = odooProduct.seller_ids[0];
+            const vendorInfo = await executeOdooRPC(
+              'product.supplierinfo',
+              'read',
+              [[vendorId]],
+              { fields: ['partner_id'] }
+            );
+
+            if (vendorInfo && vendorInfo.length > 0 && vendorInfo[0].partner_id) {
+              const partnerId = vendorInfo[0].partner_id[0];
+              const partnerInfo = await executeOdooRPC(
+                'res.partner',
+                'read',
+                [[partnerId]],
+                { fields: ['name'] }
+              );
+
+              if (partnerInfo && partnerInfo.length > 0) {
+                vendorName = partnerInfo[0].name;
+              }
+            }
+          } catch (vendorError) {
+            console.error(`Error fetching vendor for ${ingredientName}:`, vendorError);
+          }
+        }
+
+        // Check if price or supplier has changed
+        const priceChanged = Math.abs(currentPrice - pricePerOz) > 0.001;
+        const supplierChanged = vendorName && vendorName !== currentSupplier;
+
+        if (priceChanged || supplierChanged) {
+          const fieldsToUpdate: any = {
+            'Odoo Product Name': odooProduct.name,
+          };
+
+          if (priceChanged) {
+            fieldsToUpdate['Unit Cost'] = pricePerOz;
+          }
+
+          if (supplierChanged) {
+            fieldsToUpdate['Supplier'] = vendorName;
+          }
+
           updates.push({
             id: record.id,
-            fields: {
-              'Unit Cost': pricePerOz,
-              'Odoo Product Name': odooProduct.name,
-            },
+            fields: fieldsToUpdate,
           });
           updateCount++;
         }

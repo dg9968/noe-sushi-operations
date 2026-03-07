@@ -10,6 +10,8 @@ import cogsRouter from './routes/cogs';
 import odooRouter from './routes/odoo';
 import odooSyncRouter from './routes/odoo-sync';
 import inventoryRouter from './routes/inventory';
+import documentationRouter from './routes/documentation';
+import ingredientsRouter from './routes/ingredients';
 
 const app = express();
 const PORT = process.env.PORT || process.env.API_PORT || 5000;
@@ -30,8 +32,10 @@ app.use(cors({
   origin: [
     'http://localhost:3000', // React dev server (local)
     'http://localhost:3001', // Proxy server (local)
+    'http://localhost:3002', // Vite dev server (local)
     'http://192.168.1.141:3000', // React dev server (network)
-    'http://192.168.1.141:3001'  // Proxy server (network)
+    'http://192.168.1.141:3001', // Proxy server (network)
+    'http://192.168.1.141:3002'  // Vite dev server (network)
   ],
   credentials: true
 }));
@@ -75,6 +79,8 @@ app.use('/api/cogs', cogsRouter);
 app.use('/api', odooRouter);
 app.use('/api/odoo-sync', odooSyncRouter);
 app.use('/api/inventory', inventoryRouter);
+app.use('/api/documentation', documentationRouter);
+app.use('/api/ingredients', ingredientsRouter);
 
 // Error handling middleware
 const errorHandler: ErrorRequestHandler = (error, req, res, next) => {
