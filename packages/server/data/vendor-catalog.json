@@ -1,0 +1,101 @@
+[
+  {
+    "id": "81e8c89a-ce40-4f27-b776-9dd941cf34c4",
+    "vendor": "Sysco",
+    "vendorProductName": "D 2S ONLY5 LB SYS CLS HONEY PURE CLOVER GR A TSC JU PF4102 4361432",
+    "packageSize": 5,
+    "packageUnit": "lb",
+    "ingredientId": "recseSy6mPX9zB5zy",
+    "ingredientName": "Honey",
+    "lastPrice": 26.95,
+    "lastUpdated": "2026-05-11"
+  },
+  {
+    "id": "781cb418-e699-43a4-8175-e9201c916623",
+    "vendor": "Sysco",
+    "vendorProductName": "F 2 CS 14.4 PACKER SALAD SEAWEED HIASHI WAKAME 2698829",
+    "packageSize": 1,
+    "packageUnit": "lb",
+    "ingredientId": "recu2voR7b8gIX2ML",
+    "ingredientName": "Seaweed salad",
+    "lastPrice": 23.99,
+    "lastUpdated": "2026-05-11"
+  },
+  {
+    "id": "ca195d33-a380-4022-8636-2415048b7cf2",
+    "vendor": "Sysco",
+    "vendorProductName": "D 1 CS 156 OZ KADOYA OIL SESAME PURE 25023 3731809",
+    "packageSize": 56,
+    "packageUnit": "oz",
+    "ingredientId": "recGGcpOyt9DJde6p",
+    "ingredientName": "Oil",
+    "lastPrice": 30.99,
+    "lastUpdated": "2026-05-11"
+  },
+  {
+    "id": "24004414-e382-406c-b1db-b32afde1ad79",
+    "vendor": "Sysco",
+    "vendorProductName": "D 1 CS 150 LB JDMTCLS RICE 103 LONG GRAIN B1JM50560 5848072",
+    "packageSize": 50,
+    "packageUnit": "lb",
+    "ingredientId": "recZrp4DvwXfKsikP",
+    "ingredientName": "Rice Long Grain",
+    "lastPrice": 26.85,
+    "lastUpdated": "2026-05-11"
+  },
+  {
+    "id": "e3b56406-9b88-42b0-ab5d-c6632329d625",
+    "vendor": "Sysco",
+    "vendorProductName": "D 2 CS 200.3 OZ KIKOMAN SAUCE SOY LIGHT PACKET 00120 4960829",
+    "packageSize": 66,
+    "packageUnit": "unit",
+    "ingredientId": "recPTjcdypPW2QTji",
+    "ingredientName": "Soy sauce",
+    "lastPrice": 18.85,
+    "lastUpdated": "2026-05-11"
+  },
+  {
+    "id": "bd0beb73-83da-4710-aff1-52513275e7fe",
+    "vendor": "Sysco",
+    "vendorProductName": "D 1 CS 464 OZ SWTBABY SAUCE WING SWT TERIYAKI SJ2349HA 3369483",
+    "packageSize": 256,
+    "packageUnit": "oz",
+    "ingredientId": "recHIUcjW8WsFPfUr",
+    "ingredientName": "Teriyaki Sauce",
+    "lastPrice": 50.85,
+    "lastUpdated": "2026-05-11"
+  },
+  {
+    "id": "01f9f2ec-a2e8-4f58-9960-f36a26775922",
+    "vendor": "Sysco",
+    "vendorProductName": "D 1 CS 2410 OZ SCHWEPP SODA CLUB 16600-51472 4381158",
+    "packageSize": 240,
+    "packageUnit": "oz",
+    "ingredientId": "recUfUO4P0J7pfvxz",
+    "ingredientName": "Club Soda",
+    "lastPrice": 28.11,
+    "lastUpdated": "2026-05-11"
+  },
+  {
+    "id": "1a76577f-5e62-4eaa-aa0f-1d250b93f023",
+    "vendor": "Sysco",
+    "vendorProductName": "D 1 CS 150LB SYS CLS SUGAR GRANULATED XFINE CANE 403434 4782694",
+    "packageSize": 50,
+    "packageUnit": "lb",
+    "ingredientId": "recCEwzWUvRw7ns6D",
+    "ingredientName": "Sugar",
+    "lastPrice": 38.65,
+    "lastUpdated": "2026-05-11"
+  },
+  {
+    "id": "5b7aa2a3-1be7-471b-9bd1-f94f61e08554",
+    "vendor": "Sysco",
+    "vendorProductName": "C 1 CS 61QT SYS NAT JUICE LEMON PSTRZD ULTRA PREM 4593 3865649",
+    "packageSize": 6,
+    "packageUnit": "qt",
+    "ingredientId": "rec0R6zG5RUCaZ1dL",
+    "ingredientName": "Lemon",
+    "lastPrice": 28.95,
+    "lastUpdated": "2026-05-11"
+  }
+]

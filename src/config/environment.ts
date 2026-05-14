@@ -1,15 +1,19 @@
 // Environment configuration for the application
 
+// Derive server URL from current page hostname so network tablets work automatically
+const hostname = typeof window !== 'undefined' ? window.location.hostname : 'localhost';
+const defaultApiBase = `http://${hostname}:5000`;
+
 export const config = {
   // API Configuration
   api: {
-    baseURL: import.meta.env.VITE_API_URL || 'http://localhost:5000/api',
+    baseURL: import.meta.env.VITE_API_URL || `${defaultApiBase}/api`,
     timeout: 30000, // 30 seconds
   },
 
   // Odoo Configuration (uses the main API server)
   odoo: {
-    baseURL: import.meta.env.VITE_ODOO_URL || 'http://localhost:5000',
+    baseURL: import.meta.env.VITE_ODOO_URL || defaultApiBase,
     timeout: 30000, // 30 seconds
   },
 

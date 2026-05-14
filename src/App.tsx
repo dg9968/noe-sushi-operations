@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ChefHat, Sheet, Waypoints, Package, BookOpen, Carrot } from 'lucide-react';
+import { ChefHat, Sheet, Waypoints, Package, BookOpen, Carrot, Receipt } from 'lucide-react';
 import { Button } from './components/ui/button';
 import DocumentManager from './components/DocumentManager/DocumentManager';
 import OptimizedRecipeManager from './components/RecipeManager/OptimizedRecipeManager';
@@ -10,8 +10,9 @@ import ToastIntegration from './components/ToastIntegration/ToastIntegration';
 import { InventoryDashboard } from './components/Inventory/InventoryDashboard';
 import DocumentationViewer from './components/Documentation/DocumentationViewer';
 import { IngredientManager } from './components/Ingredients/IngredientManager';
+import InvoiceImport from './components/Invoices/InvoiceImport';
 
-type TabType = 'documents' | 'recipes' | 'cost-management' | 'cogs-toast' | 'odoo' | 'toast-integration' | 'inventory' | 'documentation' | 'ingredients';
+type TabType = 'documents' | 'recipes' | 'cost-management' | 'cogs-toast' | 'odoo' | 'toast-integration' | 'inventory' | 'documentation' | 'ingredients' | 'invoices';
 
 function App() {
   const [activeTab, setActiveTab] = useState<TabType>('recipes');
@@ -36,6 +37,8 @@ function App() {
         return <DocumentationViewer />;
       case 'ingredients':
         return <IngredientManager />;
+      case 'invoices':
+        return <InvoiceImport />;
       default:
         return <DocumentManager />;
     }
@@ -95,6 +98,15 @@ function App() {
             >
               <Carrot className="mr-2" size={25} />
               Ingredients
+            </Button>
+            <Button
+              variant={activeTab === 'invoices' ? "default" : "secondary"}
+              size="lg"
+              className={activeTab === 'invoices' ? "bg-rose-500 hover:bg-rose-600" : ""}
+              onClick={() => setActiveTab('invoices')}
+            >
+              <Receipt className="mr-2" size={25} />
+              Invoice Import
             </Button>
             <Button
               variant={activeTab === 'cogs-toast' ? "default" : "secondary"}

@@ -234,7 +234,8 @@ router.get('/areas', async (req: Request, res: Response) => {
 
     console.log(`✅ Found ${ingredients.length} total ingredients`);
 
-    // Count items per area
+    // Build ingredient ID → area map
+    const ingredientAreaMap: Record<string, string> = {};
     const areaMap: Record<string, { totalItems: number }> = {};
     let noAreaCount = 0;
 
@@ -244,7 +245,7 @@ router.get('/areas', async (req: Request, res: Response) => {
         noAreaCount++;
         return;
       }
-
+      ingredientAreaMap[record.id] = area;
       if (!areaMap[area]) {
         areaMap[area] = { totalItems: 0 };
       }
@@ -254,32 +255,50 @@ router.get('/areas', async (req: Request, res: Response) => {
     console.log(`📊 Areas found: ${Object.keys(areaMap).join(', ')}`);
     console.log(`⚠️  ${noAreaCount} ingredients have no area assigned`);
 
-    // Get recent inventory counts per area
+    // Get today's inventory counts and find the most recent count date per area
+    const today = new Date().toISOString().split('T')[0];
     const inventoryRecords = await base('Physical Inventory').select({
-      fields: ['Count Date', 'Storage Qty', 'Production Line Qty', 'Ingredient Name (from Ingredient)']
+      fields: ['Count Date', 'Storage Qty', 'Production Line Qty', 'Ingredient']
     }).all();
+
+    // Count how many ingredients per area have been counted (today or most recent date)
+    // Track per-area: counted ingredient IDs and last count date
+    const areaCountedIds: Record<string, Set<string>> = {};
+    const areaLastDate: Record<string, string> = {};
+
+    inventoryRecords.forEach(record => {
+      const storageQty = record.fields['Storage Qty'] as number || 0;
+      const lineQty = record.fields['Production Line Qty'] as number || 0;
+      if (storageQty === 0 && lineQty === 0) return;
+
+      const ingredientIds = record.fields['Ingredient'] as string[] | undefined;
+      const countDate = record.fields['Count Date'] as string | undefined;
+      if (!ingredientIds || !countDate) return;
+
+      const ingredientId = ingredientIds[0];
+      const area = ingredientAreaMap[ingredientId];
+      if (!area) return;
+
+      // Track the most recent count date per area
+      if (!areaLastDate[area] || countDate > areaLastDate[area]) {
+        areaLastDate[area] = countDate;
+      }
+
+      // Only count records from today for the "counted today" progress
+      if (countDate === today) {
+        if (!areaCountedIds[area]) areaCountedIds[area] = new Set();
+        areaCountedIds[area].add(ingredientId);
+      }
+    });
 
     // Build area summaries
     const areaSummaries = Object.entries(areaMap).map(([area, data]) => {
-      // Find most recent count date for this area (simplified - would need area field in inventory)
-      const recentCounts = inventoryRecords.filter(r => {
-        const storageQty = r.fields['Storage Qty'] as number || 0;
-        const lineQty = r.fields['Production Line Qty'] as number || 0;
-        return storageQty > 0 || lineQty > 0;
-      });
-
-      const countedItems = recentCounts.length;
-      const dates = recentCounts
-        .map(r => r.fields['Count Date'])
-        .filter(d => d)
-        .sort()
-        .reverse();
-
+      const countedItems = areaCountedIds[area]?.size ?? 0;
       return {
         area,
         totalItems: data.totalItems,
-        countedItems: Math.min(countedItems, data.totalItems), // Cap at total items
-        lastCountDate: dates[0] || null
+        countedItems,
+        lastCountDate: areaLastDate[area] || null
       };
     }).sort((a, b) => a.area.localeCompare(b.area));
 

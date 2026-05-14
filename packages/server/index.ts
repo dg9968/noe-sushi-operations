@@ -12,6 +12,7 @@ import odooSyncRouter from './routes/odoo-sync';
 import inventoryRouter from './routes/inventory';
 import documentationRouter from './routes/documentation';
 import ingredientsRouter from './routes/ingredients';
+import invoicesRouter from './routes/invoices';
 
 const app = express();
 const PORT = process.env.PORT || process.env.API_PORT || 5000;
@@ -81,6 +82,7 @@ app.use('/api/odoo-sync', odooSyncRouter);
 app.use('/api/inventory', inventoryRouter);
 app.use('/api/documentation', documentationRouter);
 app.use('/api/ingredients', ingredientsRouter);
+app.use('/api/invoices', invoicesRouter);
 
 // Error handling middleware
 const errorHandler: ErrorRequestHandler = (error, req, res, next) => {

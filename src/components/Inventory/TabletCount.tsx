@@ -1,7 +1,8 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import './TabletCount.css';
+import { config } from '../../config/environment';
 
-const API_BASE_URL = 'http://localhost:5000';
+const API_BASE = config.api.baseURL; // e.g. http://192.168.1.141:5000/api
 
 interface InventoryItem {
   id: string;
@@ -55,7 +56,7 @@ export const TabletCount: React.FC<{ onBack?: () => void }> = ({ onBack }) => {
     setLoading(true);
     setErrorMessage('');
     try {
-      const response = await fetch(`${API_BASE_URL}/api/inventory/areas`);
+      const response = await fetch(`${API_BASE}/inventory/areas`);
       const result = await response.json();
 
       if (result.success) {
@@ -83,7 +84,7 @@ export const TabletCount: React.FC<{ onBack?: () => void }> = ({ onBack }) => {
         countDate,
       });
 
-      const response = await fetch(`${API_BASE_URL}/api/inventory/area-items?${params}`);
+      const response = await fetch(`${API_BASE}/inventory/area-items?${params}`);
       const result = await response.json();
 
       if (result.success) {
@@ -127,7 +128,7 @@ export const TabletCount: React.FC<{ onBack?: () => void }> = ({ onBack }) => {
 
     setSaving(true);
     try {
-      const response = await fetch(`${API_BASE_URL}/api/inventory/${currentItem.id}`, {
+      const response = await fetch(`${API_BASE}/inventory/${currentItem.id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
